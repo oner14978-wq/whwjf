@@ -6,10 +6,8 @@ on:
         description: "Link direto da ISO do Windows 11"
         required: true
       ram_gb:
-        description: "RAM da VM em GB (o runner tem 16 GB)"
         default: "12"
       minutos:
-        description: "Quanto tempo manter a VM ligada (máx. 340)"
         default: "300"
 jobs:
   vm:
@@ -19,26 +17,119 @@ jobs:
       W11VM_HOME: /mnt/w11
     steps:
       - uses: actions/checkout@v4
-      - name: Instalar QEMU, UEFI e TPM
+
+      - name: Instalar QEMU, UEFI, TPM e xorriso
         run: |
           sudo apt-get update
-          sudo apt-get install -y qemu-system-x86 qemu-utils ovmf swtpm
+          sudo apt-get install -y qemu-system-x86 qemu-utils ovmf swtpm xorriso
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-          ls -l /dev/kvm
           sudo mkdir -p /mnt/w11
           sudo chown "$USER" /mnt/w11
+
       - uses: tailscale/github-action@v2
         with:
-          authkey: ${{ secrets.TAILSCALE_AUTHKEY }}
+          authkey: ${{ secrets.TAILSCALE_AUTH_KEY }}
+
       - name: Baixar a ISO
-        run: curl -L --fail -o /mnt/w11/win11.iso "${{ inputs.iso_url }}"
+        run: curl -L --fail -o /mnt/w11/original.iso "${{ inputs.iso_url }}"
+
+      - name: Criar usuário Rafael e injetar na ISO
+        run: |
+          USUARIO="Rafael"
+          SENHA="$(openssl rand -base64 24 | tr -dc 'A-Za-z0-9' | head -c 12)Aa1"
+
+          cat > autounattend.xml <<EOF
+          <?xml version="1.0" encoding="utf-8"?>
+          <unattend xmlns="urn:schemas-microsoft-com:unattend">
+            <settings pass="windowsPE">
+              <component name="Microsoft-Windows-International-Core-WinPE" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+                <SetupUILanguage><UILanguage>pt-BR</UILanguage></SetupUILanguage>
+                <InputLocale>pt-BR</InputLocale>
+                <SystemLocale>pt-BR</SystemLocale>
+                <UILanguage>pt-BR</UILanguage>
+                <UserLocale>pt-BR</UserLocale>
+              </component>
+              <component name="Microsoft-Windows-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+                <DiskConfiguration>
+                  <Disk wcm:action="add" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
+                    <DiskID>0</DiskID>
+                    <WillWipeDisk>true</WillWipeDisk>
+                    <CreatePartitions>
+                      <CreatePartition wcm:action="add"><Order>1</Order><Type>EFI</Type><Size>300</Size></CreatePartition>
+                      <CreatePartition wcm:action="add"><Order>2</Order><Type>MSR</Type><Size>16</Size></CreatePartition>
+                      <CreatePartition wcm:action="add"><Order>3</Order><Type>Primary</Type><Extend>true</Extend></CreatePartition>
+                    </CreatePartitions>
+                    <ModifyPartitions>
+                      <ModifyPartition wcm:action="add"><Order>1</Order><PartitionID>1</PartitionID><Format>FAT32</Format><Label>EFI</Label></ModifyPartition>
+                      <ModifyPartition wcm:action="add"><Order>2</Order><PartitionID>2</PartitionID></ModifyPartition>
+                      <ModifyPartition wcm:action="add"><Order>3</Order><PartitionID>3</PartitionID><Format>NTFS</Format><Label>Windows</Label><Letter>C</Letter></ModifyPartition>
+                    </ModifyPartitions>
+                  </Disk>
+                </DiskConfiguration>
+                <ImageInstall>
+                  <OSImage>
+                    <InstallTo><DiskID>0</DiskID><PartitionID>3</PartitionID></InstallTo>
+                  </OSImage>
+                </ImageInstall>
+                <UserData>
+                  <AcceptEula>true</AcceptEula>
+                  <ProductKey><Key>VK7JG-NPHTM-C97JM-9MPGT-3V66T</Key></ProductKey>
+                </UserData>
+              </component>
+            </settings>
+            <settings pass="oobeSystem">
+              <component name="Microsoft-Windows-Shell-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+                <OOBE>
+                  <HideEULAPage>true</HideEULAPage>
+                  <HideOnlineAccountScreens>true</HideOnlineAccountScreens>
+                  <HideWirelessSetupInOOBE>true</HideWirelessSetupInOOBE>
+                  <ProtectYourPC>3</ProtectYourPC>
+                </OOBE>
+                <UserAccounts>
+                  <LocalAccounts>
+                    <LocalAccount wcm:action="add" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
+                      <Name>${USUARIO}</Name>
+                      <DisplayName>${USUARIO}</DisplayName>
+                      <Group>Administrators</Group>
+                      <Password><Value>${SENHA}</Value><PlainText>true</PlainText></Password>
+                    </LocalAccount>
+                  </LocalAccounts>
+                </UserAccounts>
+                <AutoLogon>
+                  <Enabled>true</Enabled>
+                  <Username>${USUARIO}</Username>
+                  <Password><Value>${SENHA}</Value><PlainText>true</PlainText></Password>
+                  <LogonCount>1</LogonCount>
+                </AutoLogon>
+              </component>
+            </settings>
+          </unattend>
+          EOF
+          sed -i 's/^          //' autounattend.xml
+
+          xorriso -indev /mnt/w11/original.iso -outdev /mnt/w11/win11.iso \
+            -map autounattend.xml /autounattend.xml \
+            -boot_image any replay -commit
+          rm /mnt/w11/original.iso
+
+          {
+            echo "## Conta do Windows"
+            echo "- Usuário: **${USUARIO}**"
+            echo "- Senha: **${SENHA}**"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "=============================="
+          echo " USUÁRIO: ${USUARIO}"
+          echo " SENHA:   ${SENHA}"
+          echo "=============================="
+
       - name: Criar e iniciar a VM
         run: |
           python3 w11vm.py create win11 --ram-gb "${{ inputs.ram_gb }}" --cpu-performance 280 --disk-format vhdx --disk-gb 64 --iso /mnt/w11/win11.iso --display vnc
           python3 w11vm.py start win11
           echo "Abra um cliente VNC em: $(tailscale ip -4):5901"
+
       - name: Manter a VM ligada
         run: |
           for i in $(seq 1 $(( ${{ inputs.minutos }} * 6 ))); do
@@ -46,4 +137,3 @@ jobs:
             sleep 10
           done
           python3 w11vm.py kill win11 || true
-          
