@@ -13,7 +13,34 @@ on:
         description: "Quanto tempo manter a VM ligada (máx. 340)"
         default: "300"
 jobs:
+  link:
+    runs-on: windows-latest
+    outputs:
+      url: ${{ steps.fido.outputs.url }}
+    steps:
+      - name: Obter link da ISO
+        id: fido
+        shell: pwsh
+        env:
+          ISO_URL: ${{ inputs.iso_url }}
+        run: |
+          if ($env:ISO_URL -like "http*") {
+            $url = $env:ISO_URL
+          } else {
+            Invoke-WebRequest https://raw.githubusercontent.com/pbatard/Fido/master/Fido.ps1 -OutFile Fido.ps1
+            $url = $null
+            foreach ($lang in @("Brazilian Portuguese", "Portuguese (Brazil)")) {
+              try {
+                $url = (& ./Fido.ps1 -Win 11 -Rel Latest -Ed Pro -Lang $lang -Arch x64 -GetUrl | Select-Object -Last 1)
+              } catch { $url = $null }
+              if ($url -like "http*") { break }
+            }
+          }
+          if ($url -notlike "http*") { throw "Falha ao obter o link da ISO: $url" }
+          "url=$url" >> $env:GITHUB_OUTPUT
+
   vm:
+    needs: link
     runs-on: ubuntu-latest
     timeout-minutes: 355
     env:
@@ -37,22 +64,12 @@ jobs:
           authkey: ${{ secrets.TAILSCALE_AUTH_KEY }}
 
       - name: Baixar a ISO
+        env:
+          ISO_LINK: ${{ needs.link.outputs.url }}
         run: |
-          URL="${{ inputs.iso_url }}"
-          if [[ "$URL" != http* ]]; then
-            echo "Sem link direto, gerando pelo Fido..."
-            curl -fsSL -o Fido.ps1 https://raw.githubusercontent.com/pbatard/Fido/master/Fido.ps1
-            URL=$(pwsh -NoProfile -Command '
-              function Get-CimInstance { [pscustomobject]@{ Architecture = 9 } }
-              & ./Fido.ps1 -Win 11 -Rel Latest -Ed Pro -Lang "Brazilian Portuguese" -Arch x64 -GetUrl
-            ' | tail -n 1)
-          fi
-          case "$URL" in
-            http*) ;;
-            *) echo "Falha ao obter o link da ISO: $URL"; exit 1 ;;
-          esac
-          echo "Baixando de: ${URL%%\?*}"
-          curl -L --fail -o /mnt/w11/original.iso "$URL"
+          echo "Baixando de: ${ISO_LINK%%\?*}"
+          curl -L --fail -o /mnt/w11/original.iso "$ISO_LINK"
+          ls -lh /mnt/w11/original.iso
 
       - name: Criar usuário Rafael e injetar na ISO
         run: |
