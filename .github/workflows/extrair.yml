@@ -88,6 +88,12 @@ jobs:
                 <UserLocale>pt-BR</UserLocale>
               </component>
               <component name="Microsoft-Windows-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+                <RunSynchronous>
+                  <RunSynchronousCommand wcm:action="add"><Order>1</Order><Path>reg add HKLM\SYSTEM\Setup\LabConfig /v BypassTPMCheck /t REG_DWORD /d 1 /f</Path></RunSynchronousCommand>
+                  <RunSynchronousCommand wcm:action="add"><Order>2</Order><Path>reg add HKLM\SYSTEM\Setup\LabConfig /v BypassSecureBootCheck /t REG_DWORD /d 1 /f</Path></RunSynchronousCommand>
+                  <RunSynchronousCommand wcm:action="add"><Order>3</Order><Path>reg add HKLM\SYSTEM\Setup\LabConfig /v BypassRAMCheck /t REG_DWORD /d 1 /f</Path></RunSynchronousCommand>
+                  <RunSynchronousCommand wcm:action="add"><Order>4</Order><Path>reg add HKLM\SYSTEM\Setup\LabConfig /v BypassCPUCheck /t REG_DWORD /d 1 /f</Path></RunSynchronousCommand>
+                </RunSynchronous>
                 <DiskConfiguration>
                   <Disk wcm:action="add">
                     <DiskID>0</DiskID>
@@ -144,10 +150,18 @@ jobs:
           </unattend>
           EOF
 
+          # Boot UEFI sem o "Press any key" + autounattend na raiz
           xorriso -indev /mnt/w11/original.iso -outdev /mnt/w11/win11.iso \
             -map autounattend.xml /autounattend.xml \
-            -boot_image any replay -commit
+            -boot_image any replay \
+            -boot_image any efi_path=/efi/microsoft/boot/efisys_noprompt.bin \
+            -commit
           rm /mnt/w11/original.iso
+
+          echo "--- Verificando a ISO ---"
+          xorriso -indev /mnt/w11/win11.iso -find /autounattend.xml -exec lsdir -- 2>/dev/null || true
+          xorriso -indev /mnt/w11/win11.iso -find /autounattend.xml 2>/dev/null
+          xorriso -indev /mnt/w11/win11.iso -report_el_torito plain 2>/dev/null | head -20
 
           {
             echo "## Conta do Windows"
