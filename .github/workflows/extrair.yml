@@ -39,6 +39,15 @@ jobs:
           if ($url -notlike "http*") { throw "Falha ao obter o link da ISO: $url" }
           "url=$url" >> $env:GITHUB_OUTPUT
 
+      - name: Mostrar a versão escolhida
+        shell: pwsh
+        env:
+          URL: ${{ steps.fido.outputs.url }}
+        run: |
+          $nome = [System.IO.Path]::GetFileName(($env:URL -split '\?')[0])
+          Write-Host "ISO escolhida: $nome"
+          "## Versão do Windows`n- ISO: **$nome**" >> $env:GITHUB_STEP_SUMMARY
+
   vm:
     needs: link
     runs-on: ubuntu-latest
@@ -48,10 +57,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Instalar QEMU, UEFI, TPM e xorriso
+      - name: Instalar QEMU, UEFI, TPM, xorriso e 7z
         run: |
           sudo apt-get update
-          sudo apt-get install -y qemu-system-x86 qemu-utils ovmf swtpm xorriso
+          sudo apt-get install -y qemu-system-x86 qemu-utils ovmf swtpm xorriso p7zip-full
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
@@ -92,7 +101,7 @@ jobs:
           curl -L --fail -o /mnt/w11/original.iso "$ISO_LINK"
           ls -lh /mnt/w11/original.iso
 
-      - name: Injetar a conta na ISO (instalação automática)
+      - name: Montar a ISO com instalação automática
         run: |
           cat > autounattend.xml <<EOF
           <?xml version="1.0" encoding="utf-8"?>
@@ -168,16 +177,26 @@ jobs:
           </unattend>
           EOF
 
-          # Boot UEFI sem o "Press any key" + autounattend na raiz da ISO
-          xorriso -indev /mnt/w11/original.iso -outdev /mnt/w11/win11.iso \
-            -map autounattend.xml /autounattend.xml \
-            -boot_image any replay \
-            -boot_image any efi_path=/efi/microsoft/boot/efisys_noprompt.bin \
-            -commit
+          echo "--- Extraindo a ISO ---"
+          7z x -y -o/mnt/w11/iso /mnt/w11/original.iso > /dev/null
           rm /mnt/w11/original.iso
+          cp autounattend.xml /mnt/w11/iso/autounattend.xml
 
-          echo "--- Verificando a ISO ---"
-          xorriso -indev /mnt/w11/win11.iso -find /autounattend.xml 2>/dev/null
+          ls /mnt/w11/iso
+          test -f /mnt/w11/iso/efi/microsoft/boot/efisys_noprompt.bin || { echo "efisys_noprompt.bin não encontrado"; exit 1; }
+          test -f /mnt/w11/iso/boot/etfsboot.com || { echo "etfsboot.com não encontrado"; exit 1; }
+
+          echo "--- Montando a nova ISO ---"
+          xorriso -as mkisofs \
+            -iso-level 3 -udf -J -joliet-long -r \
+            -V "WIN11" \
+            -b boot/etfsboot.com -no-emul-boot -boot-load-size 8 \
+            -eltorito-alt-boot \
+            -e efi/microsoft/boot/efisys_noprompt.bin -no-emul-boot \
+            -o /mnt/w11/win11.iso /mnt/w11/iso
+
+          rm -rf /mnt/w11/iso
+          ls -lh /mnt/w11/win11.iso
 
       - name: Criar e iniciar a VM
         run: |
