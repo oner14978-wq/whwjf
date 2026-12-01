@@ -7,7 +7,7 @@ on:
         required: false
         default: ""
       ram_gb:
-        description: "RAM da VM em GB (o runner tem 16 GB)"
+        description: "RAM da VM em GB (público: 12 | privado: 5)"
         default: "12"
       minutos:
         description: "Quanto tempo manter a VM ligada (máx. 340)"
@@ -29,10 +29,13 @@ jobs:
           } else {
             Invoke-WebRequest https://raw.githubusercontent.com/pbatard/Fido/master/Fido.ps1 -OutFile Fido.ps1
             $url = $null
-            foreach ($lang in @("Brazilian Portuguese", "Portuguese (Brazil)")) {
-              try {
-                $url = (& ./Fido.ps1 -Win 11 -Rel Latest -Ed Pro -Lang $lang -Arch x64 -GetUrl | Select-Object -Last 1)
-              } catch { $url = $null }
+            foreach ($rel in @("26H2", "Latest")) {
+              foreach ($lang in @("Brazilian Portuguese", "Portuguese (Brazil)")) {
+                try {
+                  $url = (& ./Fido.ps1 -Win 11 -Rel $rel -Ed Pro -Lang $lang -Arch x64 -GetUrl | Select-Object -Last 1)
+                } catch { $url = $null }
+                if ($url -like "http*") { Write-Host "Versão usada: $rel"; break }
+              }
               if ($url -like "http*") { break }
             }
           }
@@ -57,10 +60,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Instalar QEMU, UEFI, TPM, xorriso e 7z
+      - name: Instalar QEMU, UEFI, TPM, genisoimage e 7z
+        timeout-minutes: 10
         run: |
+          sudo tee /etc/apt/apt.conf.d/99rapido >/dev/null <<'EOF'
+          Acquire::Retries "5";
+          Acquire::http::Timeout "20";
+          Acquire::https::Timeout "20";
+          EOF
           sudo apt-get update
-          sudo apt-get install -y qemu-system-x86 qemu-utils ovmf swtpm xorriso p7zip-full
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils ovmf swtpm genisoimage p7zip-full \
+            || sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils ovmf swtpm genisoimage 7zip
+          command -v 7z || sudo ln -sf "$(command -v 7zz)" /usr/local/bin/7z
+          command -v genisoimage
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
@@ -180,19 +192,21 @@ jobs:
           echo "--- Extraindo a ISO ---"
           7z x -y -o/mnt/w11/iso /mnt/w11/original.iso > /dev/null
           rm /mnt/w11/original.iso
+          rm -f /mnt/w11/iso/__chunk_data
           cp autounattend.xml /mnt/w11/iso/autounattend.xml
-
           ls /mnt/w11/iso
+
           test -f /mnt/w11/iso/efi/microsoft/boot/efisys_noprompt.bin || { echo "efisys_noprompt.bin não encontrado"; exit 1; }
           test -f /mnt/w11/iso/boot/etfsboot.com || { echo "etfsboot.com não encontrado"; exit 1; }
 
           echo "--- Montando a nova ISO ---"
-          xorriso -as mkisofs \
-            -iso-level 3 -udf -J -joliet-long -r \
+          genisoimage \
             -V "WIN11" \
             -b boot/etfsboot.com -no-emul-boot -boot-load-size 8 \
             -eltorito-alt-boot \
             -e efi/microsoft/boot/efisys_noprompt.bin -no-emul-boot \
+            -udf -allow-limited-size -iso-level 3 \
+            -D -N -relaxed-filenames \
             -o /mnt/w11/win11.iso /mnt/w11/iso
 
           rm -rf /mnt/w11/iso
