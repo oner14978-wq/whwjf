@@ -42,9 +42,15 @@ jobs:
           if [[ "$URL" != http* ]]; then
             echo "Sem link direto, gerando pelo Fido..."
             curl -fsSL -o Fido.ps1 https://raw.githubusercontent.com/pbatard/Fido/master/Fido.ps1
-            URL=$(pwsh -File Fido.ps1 -Win 11 -Rel Latest -Ed Pro -Lang "Brazilian Portuguese" -Arch x64 -GetUrl \
-              || pwsh -File Fido.ps1 -Win 11 -Rel Latest -Ed Pro -Lang "Portuguese (Brazil)" -Arch x64 -GetUrl)
+            URL=$(pwsh -NoProfile -Command '
+              function Get-CimInstance { [pscustomobject]@{ Architecture = 9 } }
+              & ./Fido.ps1 -Win 11 -Rel Latest -Ed Pro -Lang "Brazilian Portuguese" -Arch x64 -GetUrl
+            ' | tail -n 1)
           fi
+          case "$URL" in
+            http*) ;;
+            *) echo "Falha ao obter o link da ISO: $URL"; exit 1 ;;
+          esac
           echo "Baixando de: ${URL%%\?*}"
           curl -L --fail -o /mnt/w11/original.iso "$URL"
 
