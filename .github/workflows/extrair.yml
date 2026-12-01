@@ -73,7 +73,6 @@ jobs:
             || sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils ovmf swtpm genisoimage 7zip
           command -v 7z || sudo ln -sf "$(command -v 7zz)" /usr/local/bin/7z
           command -v genisoimage
-          # Libera o swtpm do AppArmor (evita "Permission denied" no socket)
           if [ -f /etc/apparmor.d/usr.bin.swtpm ]; then
             sudo ln -sf /etc/apparmor.d/usr.bin.swtpm /etc/apparmor.d/disable/ || true
             sudo apparmor_parser -R /etc/apparmor.d/usr.bin.swtpm || true
@@ -89,25 +88,34 @@ jobs:
         with:
           authkey: ${{ secrets.TAILSCALE_AUTH_KEY }}
 
-      - name: Mostrar dados de acesso (conta e senha do Windows)
+      - name: Mostrar IP e código de acesso
         run: |
           USUARIO="Rafael"
           SENHA="$(openssl rand -base64 24 | tr -dc 'A-Za-z0-9' | head -c 12)Aa1"
-          echo "USUARIO=$USUARIO" >> "$GITHUB_ENV"
-          echo "SENHA=$SENHA" >> "$GITHUB_ENV"
+          VNC_SENHA="$(openssl rand -hex 4)"
           IP="$(tailscale ip -4)"
+          {
+            echo "USUARIO=$USUARIO"
+            echo "SENHA=$SENHA"
+            echo "W11VM_VNC_PASSWORD=$VNC_SENHA"
+            echo "TS_IP=$IP"
+          } >> "$GITHUB_ENV"
 
           echo "=========================================="
           echo "  DADOS DE ACESSO"
-          echo "  Nome da conta: $USUARIO"
-          echo "  Senha:         $SENHA"
-          echo "  VNC (Tailscale): $IP:5901"
+          echo "  IP do Tailscale:   $IP"
+          echo "  Endereço VNC:      $IP:5901"
+          echo "  Código de acesso:  $VNC_SENHA"
+          echo "  Conta do Windows:  $USUARIO"
+          echo "  Senha do Windows:  $SENHA"
           echo "=========================================="
           {
             echo "## Dados de acesso"
-            echo "- Nome da conta: **$USUARIO**"
-            echo "- Senha: **$SENHA**"
-            echo "- VNC (Tailscale): **$IP:5901**"
+            echo "- IP do Tailscale: **$IP**"
+            echo "- Endereço VNC: **$IP:5901**"
+            echo "- Código de acesso (VNC): **$VNC_SENHA**"
+            echo "- Conta do Windows: **$USUARIO**"
+            echo "- Senha do Windows: **$SENHA**"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Baixar a ISO
@@ -221,7 +229,7 @@ jobs:
         run: |
           cat > w11vm.py <<'PYEOF'
           #!/usr/bin/env python3
-          import argparse, json, os, shutil, signal, subprocess, sys
+          import argparse, json, os, shutil, signal, socket, subprocess, sys, time
 
           HOME = os.environ.get("W11VM_HOME", os.path.expanduser("~/.w11vm"))
           PARES_UEFI = [
@@ -241,6 +249,27 @@ jobs:
               except Exception:
                   return None
 
+          def definir_senha_vnc(sock_path, senha):
+              for _ in range(100):
+                  if os.path.exists(sock_path):
+                      break
+                  time.sleep(0.2)
+              s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+              s.settimeout(5)
+              s.connect(sock_path)
+              try:
+                  s.recv(4096)
+              except Exception:
+                  pass
+              s.sendall(f"set_password vnc {senha}\n".encode())
+              time.sleep(1)
+              try:
+                  s.recv(4096)
+              except Exception:
+                  pass
+              s.close()
+              print("Código de acesso do VNC definido")
+
           def criar(a):
               d = vmdir(a.name)
               os.makedirs(d, exist_ok=True)
@@ -259,8 +288,8 @@ jobs:
           def iniciar(a):
               d = vmdir(a.name)
               c = json.load(open(cfgfile(a.name)))
+              senha_vnc = os.environ.get("W11VM_VNC_PASSWORD", "")[:8]
 
-              # TPM em /tmp (o AppArmor bloqueia outras pastas)
               t = tpmdir(a.name)
               os.makedirs(t, exist_ok=True)
               sock = os.path.join(t, "swtpm.sock")
@@ -277,6 +306,11 @@ jobs:
               if not kvm:
                   print("AVISO: sem /dev/kvm, a VM vai ficar MUITO lenta")
 
+              mon = os.path.join(d, "monitor.sock")
+              if os.path.exists(mon):
+                  os.remove(mon)
+              vnc = ":1,password=on" if senha_vnc else ":1"
+
               cmd = [
                   "qemu-system-x86_64",
                   "-machine", "q35,accel=" + ("kvm" if kvm else "tcg"),
@@ -291,15 +325,18 @@ jobs:
               cmd += [
                   "-device", "ich9-ahci,id=ahci",
                   "-drive", f"file={c['disco']},if=none,id=hd0,format={c['formato']}",
-                  "-device", "ide-hd,drive=hd0,bus=ahci.0",
+                  "-device", "ide-hd,drive=hd0,bus=ahci.0,bootindex=0",
                   "-drive", f"file={c['iso']},if=none,id=cd0,media=cdrom,readonly=on",
-                  "-device", "ide-cd,drive=cd0,bus=ahci.1",
+                  "-device", "ide-cd,drive=cd0,bus=ahci.1,bootindex=1",
                   "-netdev", "user,id=n0", "-device", "e1000e,netdev=n0",
                   "-device", "qemu-xhci", "-device", "usb-tablet",
                   "-vga", "std", "-rtc", "base=localtime",
-                  "-vnc", ":1",
+                  "-vnc", vnc,
+                  "-monitor", f"unix:{mon},server,nowait",
                   "-pidfile", os.path.join(d, "qemu.pid"), "-daemonize"]
               subprocess.check_call(cmd)
+              if senha_vnc:
+                  definir_senha_vnc(mon, senha_vnc)
               print("VM iniciada. VNC na porta 5901")
 
           def status(a):
@@ -337,13 +374,24 @@ jobs:
         run: |
           python3 w11vm.py create win11 --ram-gb "${{ inputs.ram_gb }}" --cpu-performance 280 --disk-format vhdx --disk-gb 64 --iso /mnt/w11/win11.iso --display vnc
           python3 w11vm.py start win11
-          echo "Abra um cliente VNC em: $(tailscale ip -4):5901"
-          echo "Conta: $USUARIO | Senha: $SENHA"
+
+      - name: Mostrar IP e código de acesso (VM ligada)
+        run: |
+          echo "=========================================="
+          echo "  A VM ESTÁ LIGADA"
+          echo "  Abra o VNC em:     $TS_IP:5901"
+          echo "  Código de acesso:  $W11VM_VNC_PASSWORD"
+          echo "  Conta do Windows:  $USUARIO"
+          echo "  Senha do Windows:  $SENHA"
+          echo "=========================================="
 
       - name: Manter a VM ligada
         run: |
           for i in $(seq 1 $(( ${{ inputs.minutos }} * 6 ))); do
             python3 w11vm.py status win11 | grep -qx stopped && break
+            if [ $(( i % 60 )) -eq 1 ]; then
+              echo "[lembrete] VNC: $TS_IP:5901 | Código: $W11VM_VNC_PASSWORD | Windows: $USUARIO / $SENHA"
+            fi
             sleep 10
           done
           python3 w11vm.py kill win11 || true
