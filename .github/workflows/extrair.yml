@@ -73,6 +73,11 @@ jobs:
             || sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils ovmf swtpm genisoimage 7zip
           command -v 7z || sudo ln -sf "$(command -v 7zz)" /usr/local/bin/7z
           command -v genisoimage
+          # Libera o swtpm do AppArmor (evita "Permission denied" no socket)
+          if [ -f /etc/apparmor.d/usr.bin.swtpm ]; then
+            sudo ln -sf /etc/apparmor.d/usr.bin.swtpm /etc/apparmor.d/disable/ || true
+            sudo apparmor_parser -R /etc/apparmor.d/usr.bin.swtpm || true
+          fi
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
@@ -225,6 +230,7 @@ jobs:
           ]
 
           def vmdir(n): return os.path.join(HOME, "vms", n)
+          def tpmdir(n): return os.path.join("/tmp", "w11tpm-" + n)
           def cfgfile(n): return os.path.join(vmdir(n), "config.json")
 
           def pid_de(arq):
@@ -237,7 +243,7 @@ jobs:
 
           def criar(a):
               d = vmdir(a.name)
-              os.makedirs(os.path.join(d, "tpm"), exist_ok=True)
+              os.makedirs(d, exist_ok=True)
               disco = os.path.join(d, "disk." + a.disk_format)
               subprocess.check_call(["qemu-img", "create", "-f", a.disk_format, disco, f"{a.disk_gb}G"])
               par = next((p for p in PARES_UEFI if os.path.exists(p[0]) and os.path.exists(p[1])), None)
@@ -253,25 +259,36 @@ jobs:
           def iniciar(a):
               d = vmdir(a.name)
               c = json.load(open(cfgfile(a.name)))
-              sock = os.path.join(d, "swtpm.sock")
-              subprocess.check_call([
+
+              # TPM em /tmp (o AppArmor bloqueia outras pastas)
+              t = tpmdir(a.name)
+              os.makedirs(t, exist_ok=True)
+              sock = os.path.join(t, "swtpm.sock")
+              r = subprocess.run([
                   "swtpm", "socket", "--tpm2",
-                  "--tpmstate", "dir=" + os.path.join(d, "tpm"),
+                  "--tpmstate", "dir=" + t,
                   "--ctrl", f"type=unixio,path={sock}",
-                  "--daemon", "--pid", "file=" + os.path.join(d, "swtpm.pid")])
+                  "--daemon", "--pid", "file=" + os.path.join(t, "swtpm.pid")])
+              tpm_ok = (r.returncode == 0)
+              if not tpm_ok:
+                  print("AVISO: swtpm falhou; iniciando SEM TPM (o instalador ignora esse requisito)")
+
               kvm = os.access("/dev/kvm", os.W_OK)
               if not kvm:
                   print("AVISO: sem /dev/kvm, a VM vai ficar MUITO lenta")
+
               cmd = [
                   "qemu-system-x86_64",
                   "-machine", "q35,accel=" + ("kvm" if kvm else "tcg"),
                   "-cpu", "host" if kvm else "max",
                   "-smp", str(c["nucleos"]), "-m", f"{c['ram']}G",
                   "-drive", f"if=pflash,format=raw,readonly=on,file={c['code']}",
-                  "-drive", f"if=pflash,format=raw,file={os.path.join(d, 'OVMF_VARS.fd')}",
-                  "-chardev", f"socket,id=chrtpm,path={sock}",
-                  "-tpmdev", "emulator,id=tpm0,chardev=chrtpm",
-                  "-device", "tpm-tis,tpmdev=tpm0",
+                  "-drive", f"if=pflash,format=raw,file={os.path.join(d, 'OVMF_VARS.fd')}"]
+              if tpm_ok:
+                  cmd += ["-chardev", f"socket,id=chrtpm,path={sock}",
+                          "-tpmdev", "emulator,id=tpm0,chardev=chrtpm",
+                          "-device", "tpm-tis,tpmdev=tpm0"]
+              cmd += [
                   "-device", "ich9-ahci,id=ahci",
                   "-drive", f"file={c['disco']},if=none,id=hd0,format={c['formato']}",
                   "-device", "ide-hd,drive=hd0,bus=ahci.0",
@@ -289,9 +306,9 @@ jobs:
               print("running" if pid_de(os.path.join(vmdir(a.name), "qemu.pid")) else "stopped")
 
           def matar(a):
-              d = vmdir(a.name)
-              for f in ("qemu.pid", "swtpm.pid"):
-                  pid = pid_de(os.path.join(d, f))
+              for arq in (os.path.join(vmdir(a.name), "qemu.pid"),
+                          os.path.join(tpmdir(a.name), "swtpm.pid")):
+                  pid = pid_de(arq)
                   if pid:
                       os.kill(pid, signal.SIGKILL)
               print("VM encerrada")
