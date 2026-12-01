@@ -18,7 +18,7 @@ jobs:
     outputs:
       url: ${{ steps.fido.outputs.url }}
     steps:
-      - name: Obter link da ISO
+      - name: Procurar o Windows 11 mais recente
         id: fido
         shell: pwsh
         env:
@@ -63,6 +63,27 @@ jobs:
         with:
           authkey: ${{ secrets.TAILSCALE_AUTH_KEY }}
 
+      - name: Mostrar dados de acesso (conta e senha do Windows)
+        run: |
+          USUARIO="Rafael"
+          SENHA="$(openssl rand -base64 24 | tr -dc 'A-Za-z0-9' | head -c 12)Aa1"
+          echo "USUARIO=$USUARIO" >> "$GITHUB_ENV"
+          echo "SENHA=$SENHA" >> "$GITHUB_ENV"
+          IP="$(tailscale ip -4)"
+
+          echo "=========================================="
+          echo "  DADOS DE ACESSO"
+          echo "  Nome da conta: $USUARIO"
+          echo "  Senha:         $SENHA"
+          echo "  VNC (Tailscale): $IP:5901"
+          echo "=========================================="
+          {
+            echo "## Dados de acesso"
+            echo "- Nome da conta: **$USUARIO**"
+            echo "- Senha: **$SENHA**"
+            echo "- VNC (Tailscale): **$IP:5901**"
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Baixar a ISO
         env:
           ISO_LINK: ${{ needs.link.outputs.url }}
@@ -71,11 +92,8 @@ jobs:
           curl -L --fail -o /mnt/w11/original.iso "$ISO_LINK"
           ls -lh /mnt/w11/original.iso
 
-      - name: Criar usuário Rafael e injetar na ISO
+      - name: Injetar a conta na ISO (instalação automática)
         run: |
-          USUARIO="Rafael"
-          SENHA="$(openssl rand -base64 24 | tr -dc 'A-Za-z0-9' | head -c 12)Aa1"
-
           cat > autounattend.xml <<EOF
           <?xml version="1.0" encoding="utf-8"?>
           <unattend xmlns="urn:schemas-microsoft-com:unattend" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
@@ -150,7 +168,7 @@ jobs:
           </unattend>
           EOF
 
-          # Boot UEFI sem o "Press any key" + autounattend na raiz
+          # Boot UEFI sem o "Press any key" + autounattend na raiz da ISO
           xorriso -indev /mnt/w11/original.iso -outdev /mnt/w11/win11.iso \
             -map autounattend.xml /autounattend.xml \
             -boot_image any replay \
@@ -159,25 +177,14 @@ jobs:
           rm /mnt/w11/original.iso
 
           echo "--- Verificando a ISO ---"
-          xorriso -indev /mnt/w11/win11.iso -find /autounattend.xml -exec lsdir -- 2>/dev/null || true
           xorriso -indev /mnt/w11/win11.iso -find /autounattend.xml 2>/dev/null
-          xorriso -indev /mnt/w11/win11.iso -report_el_torito plain 2>/dev/null | head -20
-
-          {
-            echo "## Conta do Windows"
-            echo "- Usuário: **${USUARIO}**"
-            echo "- Senha: **${SENHA}**"
-          } >> "$GITHUB_STEP_SUMMARY"
-          echo "=============================="
-          echo " USUÁRIO: ${USUARIO}"
-          echo " SENHA:   ${SENHA}"
-          echo "=============================="
 
       - name: Criar e iniciar a VM
         run: |
           python3 w11vm.py create win11 --ram-gb "${{ inputs.ram_gb }}" --cpu-performance 280 --disk-format vhdx --disk-gb 64 --iso /mnt/w11/win11.iso --display vnc
           python3 w11vm.py start win11
           echo "Abra um cliente VNC em: $(tailscale ip -4):5901"
+          echo "Conta: $USUARIO | Senha: $SENHA"
 
       - name: Manter a VM ligada
         run: |
