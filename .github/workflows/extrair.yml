@@ -1,239 +1,49 @@
-#!/usr/bin/env python3
-"""w11vm - VM Windows 11 real com QEMU (KVM/WHPX/HVF). Veja: python3 w11vm.py -h"""
-import argparse, json, math, os, platform, shutil, socket, subprocess, sys, time
-from pathlib import Path
-
-ROOT = Path(os.environ.get("W11VM_HOME", Path.home() / ".w11vm"))
-EXT = {"qcow2": "qcow2", "vhdx": "vhdx", "vpc": "vhd", "raw": "img"}
-DEF = dict(ram_gb=18.0, cpu_performance=280, cores=0, disk_gb=128,
-           disk_format="qcow2", iso="", tpm=True, display="auto")
-PF = r"C:\Program Files\qemu\share"
-FW = [("/usr/share/OVMF/OVMF_CODE_4M.fd", "/usr/share/OVMF/OVMF_VARS_4M.fd"),
-      ("/usr/share/OVMF/OVMF_CODE.fd", "/usr/share/OVMF/OVMF_VARS.fd"),
-      ("/usr/share/edk2/ovmf/OVMF_CODE.fd", "/usr/share/edk2/ovmf/OVMF_VARS.fd"),
-      ("/usr/share/qemu/edk2-x86_64-code.fd", "/usr/share/qemu/edk2-i386-vars.fd"),
-      ("/opt/homebrew/share/qemu/edk2-x86_64-code.fd", "/opt/homebrew/share/qemu/edk2-i386-vars.fd"),
-      (PF + r"\edk2-x86_64-code.fd", PF + r"\edk2-i386-vars.fd")]
-CTL = {"shutdown": "system_powerdown", "reset": "system_reset", "pause": "stop",
-       "resume": "cont", "kill": "quit"}
-
-
-def die(msg):
-    sys.exit("Erro: " + msg)
-
-
-def vdir(n):
-    return ROOT / "vms" / n
-
-
-def load(n):
-    f = vdir(n) / "vm.json"
-    if not f.is_file():
-        die(f"VM '{n}' não existe.")
-    return {**DEF, **json.loads(f.read_text("utf-8"))}
-
-
-def save(n, c):
-    vdir(n).mkdir(parents=True, exist_ok=True)
-    (vdir(n) / "vm.json").write_text(json.dumps(c, indent=2), "utf-8")
-
-
-def vcpus(c):
-    """Desempenho 280 -> 100 por vCPU -> 3 vCPUs (mín. 2, máx. = CPUs do host)."""
-    if c["cores"]:
-        return c["cores"]
-    return max(1, min(os.cpu_count() or 1, max(2, math.ceil(c["cpu_performance"] / 100))))
-
-
-def check(n, c):
-    if not n or any(ch in n for ch in '/\\:*?"<>| '):
-        die("nome inválido (sem espaços nem / \\ : * ? \" < > |)")
-    if c["ram_gb"] < 4 or c["disk_gb"] < 64:
-        die("Windows 11 exige no mínimo 4 GB de RAM e 64 GB de disco")
-    if c["disk_format"] not in EXT:
-        die("formato de disco inválido")
-    if c["iso"] and not Path(c["iso"]).is_file():
-        die("ISO não encontrada: " + c["iso"])
-
-
-def exe(name):
-    p = os.environ.get("W11VM_" + name.upper().replace("-", "_")) or shutil.which(name)
-    if p:
-        return p
-    for d in (r"C:\Program Files\qemu", "/opt/homebrew/bin", "/usr/local/bin"):
-        for e in ("", ".exe"):
-            if (Path(d) / (name + e)).is_file():
-                return str(Path(d) / (name + e))
-    die(f"'{name}' não encontrado. Instale o QEMU.")
-
-
-def accel():
-    s = platform.system()
-    if s == "Linux":
-        if not os.access("/dev/kvm", os.R_OK | os.W_OK):
-            die("/dev/kvm indisponível: ative VT-x/AMD-V na BIOS e entre no grupo 'kvm'")
-        return "kvm"
-    return {"Windows": "whpx,kernel-irqchip=off", "Darwin": "hvf"}.get(s) or die("sem hypervisor")
-
-
-def host_gb():
-    try:
-        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30
-    except (ValueError, OSError, AttributeError):
-        return 0
-
-
-def qmp(n, cmd):
-    f = vdir(n) / "run.json"
-    if not f.is_file():
-        return None
-    try:
-        with socket.create_connection(("127.0.0.1", json.loads(f.read_text())["port"]), timeout=3) as s:
-            r = s.makefile("rw", encoding="utf-8")
-            r.readline()
-            for x in ("qmp_capabilities", cmd):
-                r.write(json.dumps({"execute": x}) + "\n")
-                r.flush()
-                while True:
-                    m = json.loads(r.readline())
-                    if "return" in m:
-                        out = m["return"]
-                        break
-                    if "error" in m:
-                        die(m["error"]["desc"])
-            return out
-    except (OSError, ValueError):
-        return None
-
-
-def status(n):
-    r = qmp(n, "query-status")
-    return r["status"] if r else "stopped"
-
-
-def start(n, c):
-    check(n, c)
-    if status(n) != "stopped":
-        die("a VM já está em execução")
-    ram = host_gb()
-    if ram and c["ram_gb"] > ram * 0.9:
-        die(f"RAM do host ({ram:.1f} GB) insuficiente para {c['ram_gb']} GB")
-    ac, d, k = accel(), vdir(n), vcpus(c)
-    disk = d / ("disk." + EXT[c["disk_format"]])
-    if not disk.exists():
-        o = ["-o", "subformat=dynamic"] if c["disk_format"] in ("vhdx", "vpc") else []
-        subprocess.run([exe("qemu-img"), "create", "-f", c["disk_format"], *o,
-                        str(disk), f"{c['disk_gb']}G"], check=True, capture_output=True)
-    fw = next((p for p in FW if Path(p[0]).is_file() and Path(p[1]).is_file()), None)
-    fw = fw or die("firmware UEFI (OVMF) não encontrado: instale o pacote 'ovmf'")
-    nv = d / "vars.fd"
-    if not nv.exists():
-        shutil.copyfile(fw[1], nv)
-    tpm = []
-    if c["tpm"]:
-        sw = shutil.which("swtpm") or die("TPM 2.0 requer 'swtpm' (ou use --no-tpm)")
-        td = d / "tpm"
-        td.mkdir(exist_ok=True)
-        sk = td / "s.sock"
-        if sk.exists():
-            sk.unlink()
-        subprocess.Popen([sw, "socket", "--tpm2", "--tpmstate", f"dir={td}", "--ctrl",
-                          f"type=unixio,path={sk}", "--terminate"],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        for _ in range(50):
-            if sk.exists():
-                break
-            time.sleep(0.1)
-        tpm = ["-chardev", f"socket,id=ct,path={sk}", "-tpmdev", "emulator,id=t0,chardev=ct",
-               "-device", "tpm-tis,tpmdev=t0"]
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    disp = c["display"]
-    if disp == "auto":
-        disp = {"Darwin": "cocoa", "Windows": "sdl"}.get(platform.system(), "gtk")
-    cpu = "host,hv_relaxed,hv_spinlocks=0x1fff,hv_vapic,hv_time" if ac == "kvm" else "host"
-    cmd = [exe("qemu-system-x86_64"), "-name", "w11vm-" + n, "-machine", "q35",
-           "-accel", ac, "-cpu", cpu, "-smp", f"{k},sockets=1,cores={k},threads=1",
-           "-m", str(int(c["ram_gb"] * 1024)), "-rtc", "base=localtime",
-           "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={fw[0]}",
-           "-drive", f"if=pflash,format=raw,unit=1,file={nv}",
-           "-drive", f"file={disk},format={c['disk_format']},if=none,id=d0,cache=writeback",
-           "-device", "nvme,drive=d0,serial=W11VM1,bootindex=2",
-           "-device", "qemu-xhci", "-device", "usb-tablet", "-device", "usb-kbd",
-           "-device", "VGA,vgamem_mb=64", "-netdev", "user,id=n0,hostfwd=tcp::33890-:3389",
-           "-device", "e1000e,netdev=n0", "-qmp", f"tcp:127.0.0.1:{port},server=on,wait=off",
-           "-display", disp] + tpm
-    if c["iso"]:
-        cmd += ["-drive", f"file={c['iso']},media=cdrom,readonly=on,if=none,id=cd0",
-                "-device", "ide-cd,drive=cd0,bootindex=1"]
-    kw = {"creationflags": 0x208} if os.name == "nt" else {"start_new_session": True}
-    p = subprocess.Popen(cmd, stdout=open(d / "qemu.log", "w"), stderr=subprocess.STDOUT,
-                         stdin=subprocess.DEVNULL, **kw)
-    (d / "run.json").write_text(json.dumps({"port": port}))
-    for _ in range(60):
-        if p.poll() is not None:
-            die("QEMU encerrou:\n" + (d / "qemu.log").read_text(errors="replace")[-1200:])
-        if status(n) != "stopped":
-            return print(f"VM iniciada ({k} vCPUs, {c['ram_gb']} GB de RAM).")
-        time.sleep(0.3)
-    p.kill()
-    die("tempo esgotado aguardando o QEMU")
-
-
-def main():
-    ap = argparse.ArgumentParser(description="VM Windows 11 real (QEMU). Padrão: 18 GB RAM, CPU 280.")
-    sp = ap.add_subparsers(dest="cmd", required=True)
-    for k in ("create", "set"):
-        p = sp.add_parser(k, help="cria a VM" if k == "create" else "altera (VM parada)")
-        p.add_argument("name")
-        p.add_argument("--ram-gb", type=float)
-        p.add_argument("--cpu-performance", type=int, help="100 = 1 vCPU")
-        p.add_argument("--cores", type=int)
-        p.add_argument("--disk-gb", type=int, help="só vale antes do 1º start")
-        p.add_argument("--disk-format", choices=sorted(EXT), help="vpc = VHD")
-        p.add_argument("--iso")
-        p.add_argument("--display", choices=["auto", "gtk", "sdl", "cocoa", "none"])
-        p.add_argument("--no-tpm", action="store_true")
-    for k in ("start", "status", "show", *CTL):
-        sp.add_parser(k).add_argument("name")
-    sp.add_parser("list")
-    a = ap.parse_args()
-    if a.cmd == "list":
-        for f in sorted(ROOT.glob("vms/*/vm.json")):
-            print(f.parent.name, status(f.parent.name), sep="\t")
-    elif a.cmd in ("create", "set"):
-        if a.cmd == "create":
-            if (vdir(a.name) / "vm.json").exists():
-                die("já existe uma VM com esse nome")
-            c = dict(DEF)
-        else:
-            c = load(a.name)
-            if status(a.name) != "stopped":
-                die("pare a VM antes de alterar")
-        for k in ("ram_gb", "cpu_performance", "cores", "disk_gb", "disk_format", "iso", "display"):
-            if getattr(a, k) is not None:
-                c[k] = getattr(a, k)
-        if a.no_tpm:
-            c["tpm"] = False
-        check(a.name, c)
-        save(a.name, c)
-        print(f"salvo: {c['ram_gb']} GB RAM, {vcpus(c)} vCPUs, disco {c['disk_gb']} GB {c['disk_format']}")
-    else:
-        c = load(a.name)
-        if a.cmd == "start":
-            start(a.name, c)
-        elif a.cmd == "status":
-            print(status(a.name))
-        elif a.cmd == "show":
-            print(json.dumps(c, indent=2), f"vCPUs: {vcpus(c)}", sep="\n")
-        elif status(a.name) == "stopped":
-            die("a VM não está em execução")
-        else:
-            qmp(a.name, CTL[a.cmd])
-            print("ok")
-
-
-if __name__ == "__main__":
-    main()
-    
+name: VM Windows 11 (QEMU)
+on:
+  workflow_dispatch:
+    inputs:
+      iso_url:
+        description: "Link direto da ISO do Windows 11"
+        required: true
+      ram_gb:
+        description: "RAM da VM em GB (o runner tem 16 GB)"
+        default: "12"
+      minutos:
+        description: "Quanto tempo manter a VM ligada (máx. 340)"
+        default: "300"
+jobs:
+  vm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    env:
+      W11VM_HOME: /mnt/w11
+    steps:
+      - uses: actions/checkout@v4
+      - name: Instalar QEMU, UEFI e TPM
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86 qemu-utils ovmf swtpm
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+          sudo mkdir -p /mnt/w11
+          sudo chown "$USER" /mnt/w11
+      - uses: tailscale/github-action@v2
+        with:
+          authkey: ${{ secrets.TAILSCALE_AUTHKEY }}
+      - name: Baixar a ISO
+        run: curl -L --fail -o /mnt/w11/win11.iso "${{ inputs.iso_url }}"
+      - name: Criar e iniciar a VM
+        run: |
+          python3 w11vm.py create win11 --ram-gb "${{ inputs.ram_gb }}" --cpu-performance 280 --disk-format vhdx --disk-gb 64 --iso /mnt/w11/win11.iso --display vnc
+          python3 w11vm.py start win11
+          echo "Abra um cliente VNC em: $(tailscale ip -4):5901"
+      - name: Manter a VM ligada
+        run: |
+          for i in $(seq 1 $(( ${{ inputs.minutos }} * 6 ))); do
+            python3 w11vm.py status win11 | grep -qx stopped && break
+            sleep 10
+          done
+          python3 w11vm.py kill win11 || true
+          
