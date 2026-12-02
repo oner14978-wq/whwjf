@@ -106,6 +106,7 @@ jobs:
           echo "  IP do Tailscale:   $IP"
           echo "  Endereço VNC:      $IP:5901"
           echo "  Código de acesso:  $VNC_SENHA"
+          echo "  Windows App (RDP): $IP:3389"
           echo "  Conta do Windows:  $USUARIO"
           echo "  Senha do Windows:  $SENHA"
           echo "=========================================="
@@ -114,6 +115,7 @@ jobs:
             echo "- IP do Tailscale: **$IP**"
             echo "- Endereço VNC: **$IP:5901**"
             echo "- Código de acesso (VNC): **$VNC_SENHA**"
+            echo "- Windows App (RDP): **$IP:3389**"
             echo "- Conta do Windows: **$USUARIO**"
             echo "- Senha do Windows: **$SENHA**"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -197,6 +199,13 @@ jobs:
                   <Password><Value>${SENHA}</Value><PlainText>true</PlainText></Password>
                   <LogonCount>1</LogonCount>
                 </AutoLogon>
+                <FirstLogonCommands>
+                  <SynchronousCommand wcm:action="add"><Order>1</Order><CommandLine>reg add "HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server" /v fDenyTSConnections /t REG_DWORD /d 0 /f</CommandLine></SynchronousCommand>
+                  <SynchronousCommand wcm:action="add"><Order>2</Order><CommandLine>netsh advfirewall firewall add rule name="RDP-3389" dir=in action=allow protocol=TCP localport=3389</CommandLine></SynchronousCommand>
+                  <SynchronousCommand wcm:action="add"><Order>3</Order><CommandLine>sc config TermService start= auto</CommandLine></SynchronousCommand>
+                  <SynchronousCommand wcm:action="add"><Order>4</Order><CommandLine>net start TermService</CommandLine></SynchronousCommand>
+                  <SynchronousCommand wcm:action="add"><Order>5</Order><CommandLine>powercfg /change standby-timeout-ac 0</CommandLine></SynchronousCommand>
+                </FirstLogonCommands>
               </component>
             </settings>
           </unattend>
@@ -355,7 +364,7 @@ jobs:
                   "-device", "ide-hd,drive=hd0,bus=ahci.0,bootindex=0",
                   "-drive", f"file={c['iso']},if=none,id=cd0,media=cdrom,readonly=on",
                   "-device", "ide-cd,drive=cd0,bus=ahci.1,bootindex=1",
-                  "-netdev", "user,id=n0", "-device", "e1000e,netdev=n0",
+                  "-netdev", "user,id=n0,hostfwd=tcp::3389-:3389", "-device", "e1000e,netdev=n0",
                   "-device", "qemu-xhci", "-device", "usb-tablet",
                   "-vga", "std", "-rtc", "base=localtime",
                   "-vnc", vnc,
@@ -364,7 +373,7 @@ jobs:
               subprocess.check_call(cmd)
               if senha_vnc:
                   definir_senha_vnc(mon, senha_vnc)
-              print("VM iniciada. VNC na porta 5901")
+              print("VM iniciada. VNC na porta 5901 | RDP na porta 3389")
 
           def status(a):
               print("running" if pid_de(os.path.join(vmdir(a.name), "qemu.pid")) else "stopped")
@@ -405,6 +414,9 @@ jobs:
       - name: Conferir o Tailscale
         run: |
           tailscale status || { echo "Tailscale não está conectado: confira o segredo TAILSCALE_AUTH_KEY"; exit 1; }
+          echo "IP do Tailscale: $(tailsc - name: Conferir o Tailscale
+        run: |
+          tailscale status || { echo "Tailscale não está conectado: confira o segredo TAILSCALE_AUTH_KEY"; exit 1; }
           echo "IP do Tailscale: $(tailscale ip -4)"
 
       - name: Mostrar IP e código de acesso (VM ligada)
@@ -414,6 +426,7 @@ jobs:
           echo "  A VM ESTÁ LIGADA"
           echo "  Abra o VNC em:     $IP:5901"
           echo "  Código de acesso:  $W11VM_VNC_PASSWORD"
+          echo "  Windows App (RDP): $IP:3389"
           echo "  Conta do Windows:  $USUARIO"
           echo "  Senha do Windows:  $SENHA"
           echo "=========================================="
@@ -423,7 +436,7 @@ jobs:
           for i in $(seq 1 $(( ${{ inputs.minutos }} * 6 ))); do
             python3 w11vm.py status win11 | grep -qx stopped && break
             if [ $(( i % 60 )) -eq 1 ]; then
-              echo "[lembrete] VNC: $TS_IP:5901 | Código: $W11VM_VNC_PASSWORD | Windows: $USUARIO / $SENHA"
+              echo "[lembrete] VNC: $TS_IP:5901 | RDP: $TS_IP:3389 | Código VNC: $W11VM_VNC_PASSWORD | Windows: $USUARIO / $SENHA"
             fi
             sleep 10
           done
