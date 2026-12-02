@@ -1,83 +1,147 @@
-name: VM Windows 11
+name: VM Windows 11 (QEMU)
 on:
   workflow_dispatch:
     inputs:
       iso_url:
-        description: "Link da ISO (vazio = Microsoft)"
+        description: "Link direto da ISO (vazio = mais recente da Microsoft)"
+        required: false
         default: ""
       ram_gb:
-        description: "RAM em GB"
+        description: "RAM da VM em GB (público: 12 | privado: 5)"
         default: "12"
       minutos:
-        description: "Minutos ligada (max 340)"
+        description: "Tempo ligada (máx. 340)"
         default: "300"
 jobs:
   link:
     runs-on: windows-latest
     outputs:
-      url: ${{ steps.f.outputs.url }}
+      url: ${{ steps.fido.outputs.url }}
     steps:
-      - id: f
+      - name: Procurar o Windows 11 mais recente
+        id: fido
         shell: pwsh
         env:
-          U: ${{ inputs.iso_url }}
+          ISO_URL: ${{ inputs.iso_url }}
         run: |
-          $url = $env:U
-          if ($url -notlike "http*") {
-            $r = "https://raw.githubusercontent.com"
-            iwr "$r/pbatard/Fido/master/Fido.ps1" -OutFile F.ps1
-            foreach ($v in "26H2","Latest") {
-              try { $url = (& ./F.ps1 -Win 11 -Rel $v -Ed Pro -Lang "Brazilian Portuguese" -Arch x64 -GetUrl | select -Last 1) } catch {}
+          if ($env:ISO_URL -like "http*") {
+            $url = $env:ISO_URL
+          } else {
+            $r = "https://raw.githubusercontent.com/pbatard/Fido/master/Fido.ps1"
+            Invoke-WebRequest $r -OutFile Fido.ps1
+            $url = $null
+            foreach ($rel in @("26H2", "Latest")) {
+              foreach ($lang in @("Brazilian Portuguese", "Portuguese (Brazil)")) {
+                try {
+                  $url = (& ./Fido.ps1 -Win 11 -Rel $rel -Ed Pro -Lang $lang -Arch x64 -GetUrl | Select-Object -Last 1)
+                } catch { $url = $null }
+                if ($url -like "http*") { Write-Host "Versão usada: $rel"; break }
+              }
               if ($url -like "http*") { break }
             }
           }
-          if ($url -notlike "http*") { throw "sem link: $url" }
+          if ($url -notlike "http*") { throw "Falha ao obter o link da ISO: $url" }
           "url=$url" >> $env:GITHUB_OUTPUT
+
+      - name: Mostrar a versão escolhida
+        shell: pwsh
+        env:
+          URL: ${{ steps.fido.outputs.url }}
+        run: |
+          $nome = [System.IO.Path]::GetFileName(($env:URL -split '\?')[0])
+          Write-Host "ISO escolhida: $nome"
+          "## Versão do Windows`n- ISO: **$nome**" >> $env:GITHUB_STEP_SUMMARY
 
   vm:
     needs: link
     runs-on: ubuntu-latest
     timeout-minutes: 355
+    env:
+      W11VM_HOME: /mnt/w11
     steps:
-      - name: Instalar
+      - uses: actions/checkout@v4
+
+      - name: Instalar QEMU, UEFI, TPM, genisoimage e 7z
+        timeout-minutes: 10
         run: |
+          sudo tee /etc/apt/apt.conf.d/99rapido >/dev/null <<'EOF'
+          Acquire::Retries "5";
+          Acquire::http::Timeout "20";
+          Acquire::https::Timeout "20";
+          EOF
+          P="qemu-system-x86 qemu-utils ovmf swtpm genisoimage"
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils ovmf swtpm genisoimage p7zip-full socat
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo apt-get install -y --no-install-recommends $P p7zip-full \
+            || sudo apt-get install -y --no-install-recommends $P 7zip
+          command -v 7z || sudo ln -sf "$(command -v 7zz)" /usr/local/bin/7z
+          command -v genisoimage
+          A=/etc/apparmor.d/usr.bin.swtpm
+          if [ -f $A ]; then
+            sudo ln -sf $A /etc/apparmor.d/disable/ || true
+            sudo apparmor_parser -R $A || true
+          fi
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-          sudo mkdir -p /mnt/w && sudo chown $USER /mnt/w
+          ls -l /dev/kvm
+          sudo mkdir -p /mnt/w11
+          sudo chown "$USER" /mnt/w11
 
       - uses: tailscale/github-action@v2
         with:
           authkey: ${{ secrets.TAILSCALE_AUTH_KEY }}
 
-      - name: Dados de acesso
+      - name: Mostrar IP e código de acesso
         run: |
-          S="$(openssl rand -hex 8)Aa1"
-          V="$(openssl rand -hex 4)"
+          USUARIO="Rafael"
+          SENHA="$(openssl rand -base64 24 | tr -dc 'A-Za-z0-9' | head -c 12)Aa1"
+          VNC_SENHA="$(openssl rand -hex 4)"
           IP="$(tailscale ip -4)"
-          echo "SENHA=$S" >> $GITHUB_ENV
-          echo "VNCP=$V" >> $GITHUB_ENV
-          echo "IP=$IP" >> $GITHUB_ENV
-          echo "VNC $IP:5901 codigo $V"
-          echo "RDP $IP:3389 usuario Rafael senha $S"
-          echo "VNC: **$IP:5901** codigo **$V**" >> $GITHUB_STEP_SUMMARY
-          echo "RDP: **$IP:3389** usuario **Rafael** senha **$S**" >> $GITHUB_STEP_SUMMARY
+          {
+            echo "USUARIO=$USUARIO"
+            echo "SENHA=$SENHA"
+            echo "W11VM_VNC_PASSWORD=$VNC_SENHA"
+            echo "TS_IP=$IP"
+          } >> "$GITHUB_ENV"
+          echo "=========================================="
+          echo "  DADOS DE ACESSO"
+          echo "  IP do Tailscale:   $IP"
+          echo "  Endereço VNC:      $IP:5901"
+          echo "  Código de acesso:  $VNC_SENHA"
+          echo "  Windows App (RDP): $IP:3389"
+          echo "  Conta do Windows:  $USUARIO"
+          echo "  Senha do Windows:  $SENHA"
+          echo "=========================================="
+          {
+            echo "## Dados de acesso"
+            echo "- IP do Tailscale: **$IP**"
+            echo "- Endereço VNC: **$IP:5901**"
+            echo "- Código de acesso (VNC): **$VNC_SENHA**"
+            echo "- Windows App (RDP): **$IP:3389**"
+            echo "- Conta do Windows: **$USUARIO**"
+            echo "- Senha do Windows: **$SENHA**"
+          } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Preparar a ISO
+      - name: Baixar a ISO
         env:
-          L: ${{ needs.link.outputs.url }}
+          ISO_LINK: ${{ needs.link.outputs.url }}
         run: |
-          cd /mnt/w
-          curl -sL --fail -o o.iso "$L"
-          cat > /tmp/a.xml <<EOF
+          echo "Baixando de: ${ISO_LINK%%\?*}"
+          curl -L --fail -o /mnt/w11/original.iso "$ISO_LINK"
+          ls -lh /mnt/w11/original.iso
+
+      - name: Montar a ISO com instalação automática
+        run: |
+          cat > autounattend.xml <<EOF
           <?xml version="1.0" encoding="utf-8"?>
           <unattend xmlns="urn:schemas-microsoft-com:unattend" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
           <settings pass="windowsPE">
           <component name="Microsoft-Windows-International-Core-WinPE" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
           <SetupUILanguage><UILanguage>pt-BR</UILanguage></SetupUILanguage>
-          <InputLocale>pt-BR</InputLocale><SystemLocale>pt-BR</SystemLocale><UILanguage>pt-BR</UILanguage><UserLocale>pt-BR</UserLocale>
+          <InputLocale>pt-BR</InputLocale>
+          <SystemLocale>pt-BR</SystemLocale>
+          <UILanguage>pt-BR</UILanguage>
+          <UserLocale>pt-BR</UserLocale>
           </component>
           <component name="Microsoft-Windows-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
           <RunSynchronous>
@@ -86,7 +150,10 @@ jobs:
           <RunSynchronousCommand wcm:action="add"><Order>3</Order><Path>reg add HKLM\SYSTEM\Setup\LabConfig /v BypassRAMCheck /t REG_DWORD /d 1 /f</Path></RunSynchronousCommand>
           <RunSynchronousCommand wcm:action="add"><Order>4</Order><Path>reg add HKLM\SYSTEM\Setup\LabConfig /v BypassCPUCheck /t REG_DWORD /d 1 /f</Path></RunSynchronousCommand>
           </RunSynchronous>
-          <DiskConfiguration><Disk wcm:action="add"><DiskID>0</DiskID><WillWipeDisk>true</WillWipeDisk>
+          <DiskConfiguration>
+          <Disk wcm:action="add">
+          <DiskID>0</DiskID>
+          <WillWipeDisk>true</WillWipeDisk>
           <CreatePartitions>
           <CreatePartition wcm:action="add"><Order>1</Order><Type>EFI</Type><Size>300</Size></CreatePartition>
           <CreatePartition wcm:action="add"><Order>2</Order><Type>MSR</Type><Size>16</Size></CreatePartition>
@@ -96,19 +163,36 @@ jobs:
           <ModifyPartition wcm:action="add"><Order>1</Order><PartitionID>1</PartitionID><Format>FAT32</Format><Label>EFI</Label></ModifyPartition>
           <ModifyPartition wcm:action="add"><Order>2</Order><PartitionID>2</PartitionID></ModifyPartition>
           <ModifyPartition wcm:action="add"><Order>3</Order><PartitionID>3</PartitionID><Format>NTFS</Format><Label>Windows</Label><Letter>C</Letter></ModifyPartition>
-          </ModifyPartitions></Disk></DiskConfiguration>
+          </ModifyPartitions>
+          </Disk>
+          </DiskConfiguration>
           <ImageInstall><OSImage><InstallTo><DiskID>0</DiskID><PartitionID>3</PartitionID></InstallTo></OSImage></ImageInstall>
           <UserData><AcceptEula>true</AcceptEula><ProductKey><Key>VK7JG-NPHTM-C97JM-9MPGT-3V66T</Key></ProductKey></UserData>
           </component>
           </settings>
           <settings pass="oobeSystem">
           <component name="Microsoft-Windows-Shell-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
-          <OOBE><HideEULAPage>true</HideEULAPage><HideOnlineAccountScreens>true</HideOnlineAccountScreens><HideWirelessSetupInOOBE>true</HideWirelessSetupInOOBE><ProtectYourPC>3</ProtectYourPC></OOBE>
-          <UserAccounts><LocalAccounts><LocalAccount wcm:action="add"><Name>Rafael</Name><DisplayName>Rafael</DisplayName><Group>Administrators</Group><Password><Value>${SENHA}</Value><PlainText>true</PlainText></Password></LocalAccount></LocalAccounts></UserAccounts>
-          <AutoLogon><Enabled>true</Enabled><Username>Rafael</Username><Password><Value>${SENHA}</Value><PlainText>true</PlainText></Password><LogonCount>1</LogonCount></AutoLogon>
+          <OOBE>
+          <HideEULAPage>true</HideEULAPage>
+          <HideOnlineAccountScreens>true</HideOnlineAccountScreens>
+          <HideWirelessSetupInOOBE>true</HideWirelessSetupInOOBE>
+          <ProtectYourPC>3</ProtectYourPC>
+          </OOBE>
+          <UserAccounts><LocalAccounts><LocalAccount wcm:action="add">
+          <Name>${USUARIO}</Name>
+          <DisplayName>${USUARIO}</DisplayName>
+          <Group>Administrators</Group>
+          <Password><Value>${SENHA}</Value><PlainText>true</PlainText></Password>
+          </LocalAccount></LocalAccounts></UserAccounts>
+          <AutoLogon>
+          <Enabled>true</Enabled>
+          <Username>${USUARIO}</Username>
+          <Password><Value>${SENHA}</Value><PlainText>true</PlainText></Password>
+          <LogonCount>1</LogonCount>
+          </AutoLogon>
           <FirstLogonCommands>
           <SynchronousCommand wcm:action="add"><Order>1</Order><CommandLine>reg add "HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server" /v fDenyTSConnections /t REG_DWORD /d 0 /f</CommandLine></SynchronousCommand>
-          <SynchronousCommand wcm:action="add"><Order>2</Order><CommandLine>netsh advfirewall firewall add rule name="RDP" dir=in action=allow protocol=TCP localport=3389</CommandLine></SynchronousCommand>
+          <SynchronousCommand wcm:action="add"><Order>2</Order><CommandLine>netsh advfirewall firewall add rule name="RDP-3389" dir=in action=allow protocol=TCP localport=3389</CommandLine></SynchronousCommand>
           <SynchronousCommand wcm:action="add"><Order>3</Order><CommandLine>sc config TermService start= auto</CommandLine></SynchronousCommand>
           <SynchronousCommand wcm:action="add"><Order>4</Order><CommandLine>net start TermService</CommandLine></SynchronousCommand>
           <SynchronousCommand wcm:action="add"><Order>5</Order><CommandLine>powercfg /change standby-timeout-ac 0</CommandLine></SynchronousCommand>
@@ -117,53 +201,183 @@ jobs:
           </settings>
           </unattend>
           EOF
-          7z x -y -oiso o.iso > /dev/null
-          rm o.iso iso/__chunk_data 2>/dev/null || true
-          cp /tmp/a.xml iso/autounattend.xml
-          genisoimage -V WIN11 -b boot/etfsboot.com -no-emul-boot -boot-load-size 8 -eltorito-alt-boot -e efi/microsoft/boot/efisys_noprompt.bin -no-emul-boot -udf -allow-limited-size -iso-level 3 -D -N -relaxed-filenames -o win11.iso iso
-          rm -rf iso
-          ls -lh win11.iso
 
-      - name: Ligar a VM
+          echo "--- Extraindo a ISO ---"
+          I=/mnt/w11/iso
+          7z x -y -o$I /mnt/w11/original.iso > /dev/null
+          rm /mnt/w11/original.iso
+          rm -f $I/__chunk_data
+          cp autounattend.xml $I/autounattend.xml
+          ls $I
+
+          echo "--- Baixando o Mesa (OpenGL por software, para o Blender) ---"
+          (
+            set -e
+            G=https://api.github.com/repos/pal1000/mesa-dist-win/releases/latest
+            MESA_URL="$(curl -fsSL $G | jq -r '.assets[].browser_download_url' | grep -m1 'release-msvc\.7z$')"
+            echo "Mesa: $MESA_URL"
+            curl -fL -o /tmp/mesa.7z "$MESA_URL"
+            7z x -y -o/tmp/mesa /tmp/mesa.7z > /dev/null
+            RAIZ=$I/sources/'$OEM$'/'$1'
+            mkdir -p "$RAIZ/Mesa" "$RAIZ/Users/Public/Desktop"
+            cp /tmp/mesa/x64/*.dll "$RAIZ/Mesa/"
+            ls "$RAIZ/Mesa"
+            cat > "$RAIZ/Users/Public/Desktop/Instalar-Mesa-no-Blender.bat" <<'BATEOF'
+          @echo off
+          setlocal enabledelayedexpansion
+          set "ok=0"
+          setx MESA_GL_VERSION_OVERRIDE 4.5 >nul
+          setx MESA_GLSL_VERSION_OVERRIDE 450 >nul
+          for /d %%D in ("C:\Program Files\Blender Foundation\Blender*") do (
+            copy /y "C:\Mesa\*.dll" "%%D\" >nul
+            echo Mesa instalado em %%D
+            set "ok=1"
+          )
+          if "!ok!"=="0" echo Blender nao encontrado. Instale o Blender primeiro e rode este arquivo de novo.
+          pause
+          BATEOF
+          ) || echo "AVISO: não foi possível preparar o Mesa; a instalação do Windows segue sem ele"
+
+          test -f $I/efi/microsoft/boot/efisys_noprompt.bin || { echo "efisys_noprompt.bin não encontrado"; exit 1; }
+          test -f $I/boot/etfsboot.com || { echo "etfsboot.com não encontrado"; exit 1; }
+
+          echo "--- Montando a nova ISO ---"
+          genisoimage \
+            -V "WIN11" \
+            -b boot/etfsboot.com -no-emul-boot -boot-load-size 8 \
+            -eltorito-alt-boot \
+            -e efi/microsoft/boot/efisys_noprompt.bin -no-emul-boot \
+            -udf -allow-limited-size -iso-level 3 \
+            -D -N -relaxed-filenames \
+            -o /mnt/w11/win11.iso $I
+          rm -rf $I
+          ls -lh /mnt/w11/win11.iso
+
+      - name: Criar o w11vm.py
         run: |
-          cd /mnt/w
-          O=/usr/share/OVMF
-          [ -f $O/OVMF_CODE_4M.fd ] && X=_4M || X=
-          cp $O/OVMF_VARS$X.fd vars.fd
-          qemu-img create -f qcow2 d.qcow2 64G
-          mkdir -p /tmp/t
-          swtpm socket --tpm2 --tpmstate dir=/tmp/t --ctrl type=unixio,path=/tmp/t/s --daemon
-          qemu-system-x86_64 -machine q35,accel=kvm -cpu host \
-            -smp 4 -m ${{ inputs.ram_gb }}G \
-            -drive if=pflash,format=raw,readonly=on,file=$O/OVMF_CODE$X.fd \
-            -drive if=pflash,format=raw,file=vars.fd \
-            -chardev socket,id=c,path=/tmp/t/s \
-            -tpmdev emulator,id=t,chardev=c \
-            -device tpm-tis,tpmdev=t \
-            -device ich9-ahci,id=a \
-            -drive file=d.qcow2,if=none,id=h,format=qcow2 \
-            -device ide-hd,drive=h,bus=a.0,bootindex=0 \
-            -drive file=win11.iso,if=none,id=cd,media=cdrom,readonly=on \
-            -device ide-cd,drive=cd,bus=a.1,bootindex=1 \
-            -netdev user,id=n,hostfwd=tcp::3389-:3389 \
-            -device e1000e,netdev=n \
-            -device qemu-xhci -device usb-tablet \
-            -vga std -rtc base=localtime \
-            -vnc :1,password=on \
-            -monitor unix:/tmp/m,server,nowait \
-            -pidfile /tmp/q.pid -daemonize
-          sleep 2
-          echo "set_password vnc $VNCP" | socat - UNIX-CONNECT:/tmp/m
-          echo "VM ligada"
+          cat > w11vm.py <<'PYEOF'
+          #!/usr/bin/env python3
+          import argparse,json,os,shutil,signal,socket,subprocess,sys,time
+          H=os.environ.get("W11VM_HOME",os.path.expanduser("~/.w11vm"))
+          O="/usr/share/OVMF/"
+          PARES_UEFI=[(O+"OVMF_CODE_4M.fd",O+"OVMF_VARS_4M.fd"),(O+"OVMF_CODE.fd",O+"OVMF_VARS.fd")]
+          J=os.path.join
+          vmdir=lambda n:J(H,"vms",n)
+          tpmdir=lambda n:J("/tmp","w11tpm-"+n)
+          cfgfile=lambda n:J(vmdir(n),"config.json")
+          def pid_de(f):
+            try:
+              p=int(open(f).read().strip());os.kill(p,0);return p
+            except Exception:return None
+          def definir_senha_vnc(sp,senha):
+            for _ in range(100):
+              if os.path.exists(sp):break
+              time.sleep(0.2)
+            s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+            s.settimeout(5);s.connect(sp)
+            try:s.recv(4096)
+            except Exception:pass
+            s.sendall(f"set_password vnc {senha}\n".encode());time.sleep(1)
+            try:s.recv(4096)
+            except Exception:pass
+            s.close();print("Código de acesso do VNC definido")
+          def criar(a):
+            d=vmdir(a.name);os.makedirs(d,exist_ok=True)
+            disco=J(d,"disk."+a.disk_format)
+            subprocess.check_call(["qemu-img","create","-f",a.disk_format,disco,f"{a.disk_gb}G"])
+            par=next((p for p in PARES_UEFI if os.path.exists(p[0]) and os.path.exists(p[1])),None)
+            if not par:sys.exit("Firmware UEFI (OVMF) não encontrado")
+            shutil.copy(par[1],J(d,"OVMF_VARS.fd"))
+            n=max(2,min(os.cpu_count() or 2,round(a.cpu_performance/100)))
+            cfg=dict(code=par[0],disco=disco,formato=a.disk_format,iso=a.iso,ram=a.ram_gb,nucleos=n)
+            json.dump(cfg,open(cfgfile(a.name),"w"))
+            print(f"VM {a.name} criada ({n} núcleos, {a.ram_gb} GB de RAM)")
+          def iniciar(a):
+            d=vmdir(a.name);c=json.load(open(cfgfile(a.name)))
+            sv=os.environ.get("W11VM_VNC_PASSWORD","")[:8]
+            t=tpmdir(a.name);os.makedirs(t,exist_ok=True)
+            sk=J(t,"swtpm.sock")
+            r=subprocess.run(["swtpm","socket","--tpm2","--tpmstate","dir="+t,"--ctrl",f"type=unixio,path={sk}","--daemon","--pid","file="+J(t,"swtpm.pid")])
+            ok=(r.returncode==0)
+            if not ok:print("AVISO: swtpm falhou; iniciando SEM TPM (o instalador ignora esse requisito)")
+            kvm=os.access("/dev/kvm",os.W_OK)
+            if not kvm:print("AVISO: sem /dev/kvm, a VM vai ficar MUITO lenta")
+            mon=J(d,"monitor.sock")
+            if os.path.exists(mon):os.remove(mon)
+            pf="if=pflash,format=raw"
+            m=["qemu-system-x86_64","-machine","q35,accel="+("kvm" if kvm else "tcg"),
+              "-cpu","host" if kvm else "max","-smp",str(c["nucleos"]),"-m",f"{c['ram']}G",
+              "-drive",f"{pf},readonly=on,file={c['code']}",
+              "-drive",f"{pf},file={J(d,'OVMF_VARS.fd')}"]
+            if ok:m+=["-chardev",f"socket,id=chrtpm,path={sk}","-tpmdev","emulator,id=tpm0,chardev=chrtpm","-device","tpm-tis,tpmdev=tpm0"]
+            m+=["-device","ich9-ahci,id=ahci",
+              "-drive",f"file={c['disco']},if=none,id=hd0,format={c['formato']}",
+              "-device","ide-hd,drive=hd0,bus=ahci.0,bootindex=0",
+              "-drive",f"file={c['iso']},if=none,id=cd0,media=cdrom,readonly=on",
+              "-device","ide-cd,drive=cd0,bus=ahci.1,bootindex=1",
+              "-netdev","user,id=n0,hostfwd=tcp::3389-:3389","-device","e1000e,netdev=n0",
+              "-device","qemu-xhci","-device","usb-tablet",
+              "-vga","std","-rtc","base=localtime",
+              "-vnc",":1,password=on" if sv else ":1",
+              "-monitor",f"unix:{mon},server,nowait",
+              "-pidfile",J(d,"qemu.pid"),"-daemonize"]
+            subprocess.check_call(m)
+            if sv:definir_senha_vnc(mon,sv)
+            print("VM iniciada. VNC na porta 5901 | RDP na porta 3389")
+          def status(a):
+            print("running" if pid_de(J(vmdir(a.name),"qemu.pid")) else "stopped")
+          def matar(a):
+            for f in (J(vmdir(a.name),"qemu.pid"),J(tpmdir(a.name),"swtpm.pid")):
+              p=pid_de(f)
+              if p:os.kill(p,signal.SIGKILL)
+            print("VM encerrada")
+          p=argparse.ArgumentParser()
+          s=p.add_subparsers(dest="cmd",required=True)
+          q=s.add_parser("create")
+          q.add_argument("name")
+          q.add_argument("--ram-gb",type=int,default=8)
+          q.add_argument("--cpu-performance",type=int,default=200)
+          q.add_argument("--disk-format",default="qcow2")
+          q.add_argument("--disk-gb",type=int,default=64)
+          q.add_argument("--iso",required=True)
+          q.add_argument("--display",default="vnc")
+          q.set_defaults(f=criar)
+          for nome,fn in (("start",iniciar),("status",status),("kill",matar)):
+            x=s.add_parser(nome);x.add_argument("name");x.set_defaults(f=fn)
+          a=p.parse_args();a.f(a)
+          PYEOF
+          python3 -c "import ast; ast.parse(open('w11vm.py').read())" && echo "w11vm.py OK"
 
-      - name: Manter ligada
+      - name: Criar e iniciar a VM
+        run: |
+          python3 w11vm.py create win11 --ram-gb "${{ inputs.ram_gb }}" --cpu-performance 280 --disk-format qcow2 --disk-gb 64 --iso /mnt/w11/win11.iso --display vnc
+          python3 w11vm.py start win11
+
+      - name: Conferir o Tailscale
+        run: |
+          tailscale status || { echo "Tailscale não está conectado: confira o segredo TAILSCALE_AUTH_KEY"; exit 1; }
+          echo "IP do Tailscale: $(tailscale ip -4)"
+
+      - name: Mostrar IP e código de acesso (VM ligada)
+        run: |
+          IP="$(tailscale ip -4)"
+          echo "=========================================="
+          echo "  A VM ESTÁ LIGADA"
+          echo "  Abra o VNC em:     $IP:5901"
+          echo "  Código de acesso:  $W11VM_VNC_PASSWORD"
+          echo "  Windows App (RDP): $IP:3389"
+          echo "  Conta do Windows:  $USUARIO"
+          echo "  Senha do Windows:  $SENHA"
+          echo "=========================================="
+
+      - name: Manter a VM ligada
         run: |
           for i in $(seq 1 $(( ${{ inputs.minutos }} * 6 ))); do
-            kill -0 $(cat /tmp/q.pid) 2>/dev/null || break
+            python3 w11vm.py status win11 | grep -qx stopped && break
             if [ $(( i % 60 )) -eq 1 ]; then
-              echo "VNC $IP:5901 cod $VNCP | RDP $IP:3389 Rafael / $SENHA"
+              echo "[lembrete] VNC: $TS_IP:5901 | RDP: $TS_IP:3389 | Código: $W11VM_VNC_PASSWORD | Windows: $USUARIO / $SENHA"
             fi
             sleep 10
           done
-          kill $(cat /tmp/q.pid) || true
+          python3 w11vm.py kill win11 || true
           
