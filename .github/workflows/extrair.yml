@@ -209,6 +209,33 @@ jobs:
           cp autounattend.xml /mnt/w11/iso/autounattend.xml
           ls /mnt/w11/iso
 
+          echo "--- Baixando o Mesa (OpenGL por software, para o Blender) ---"
+          (
+            set -e
+            MESA_URL="$(curl -fsSL https://api.github.com/repos/pal1000/mesa-dist-win/releases/latest | jq -r '.assets[].browser_download_url' | grep -m1 'release-msvc\.7z$')"
+            echo "Mesa: $MESA_URL"
+            curl -fL -o /tmp/mesa.7z "$MESA_URL"
+            7z x -y -o/tmp/mesa /tmp/mesa.7z > /dev/null
+            RAIZ=/mnt/w11/iso/sources/'$OEM$'/'$1'
+            mkdir -p "$RAIZ/Mesa" "$RAIZ/Users/Public/Desktop"
+            cp /tmp/mesa/x64/*.dll "$RAIZ/Mesa/"
+            ls "$RAIZ/Mesa"
+            cat > "$RAIZ/Users/Public/Desktop/Instalar-Mesa-no-Blender.bat" <<'BATEOF'
+          @echo off
+          setlocal enabledelayedexpansion
+          set "ok=0"
+          setx MESA_GL_VERSION_OVERRIDE 4.5 >nul
+          setx MESA_GLSL_VERSION_OVERRIDE 450 >nul
+          for /d %%D in ("C:\Program Files\Blender Foundation\Blender*") do (
+            copy /y "C:\Mesa\*.dll" "%%D\" >nul
+            echo Mesa instalado em %%D
+            set "ok=1"
+          )
+          if "!ok!"=="0" echo Blender nao encontrado. Instale o Blender primeiro e rode este arquivo de novo.
+          pause
+          BATEOF
+          ) || echo "AVISO: não foi possível preparar o Mesa; a instalação do Windows segue sem ele"
+
           test -f /mnt/w11/iso/efi/microsoft/boot/efisys_noprompt.bin || { echo "efisys_noprompt.bin não encontrado"; exit 1; }
           test -f /mnt/w11/iso/boot/etfsboot.com || { echo "etfsboot.com não encontrado"; exit 1; }
 
@@ -372,14 +399,20 @@ jobs:
 
       - name: Criar e iniciar a VM
         run: |
-          python3 w11vm.py create win11 --ram-gb "${{ inputs.ram_gb }}" --cpu-performance 280 --disk-format vhdx --disk-gb 64 --iso /mnt/w11/win11.iso --display vnc
+          python3 w11vm.py create win11 --ram-gb "${{ inputs.ram_gb }}" --cpu-performance 280 --disk-format qcow2 --disk-gb 64 --iso /mnt/w11/win11.iso --display vnc
           python3 w11vm.py start win11
+
+      - name: Conferir o Tailscale
+        run: |
+          tailscale status || { echo "Tailscale não está conectado: confira o segredo TAILSCALE_AUTH_KEY"; exit 1; }
+          echo "IP do Tailscale: $(tailscale ip -4)"
 
       - name: Mostrar IP e código de acesso (VM ligada)
         run: |
+          IP="$(tailscale ip -4)"
           echo "=========================================="
           echo "  A VM ESTÁ LIGADA"
-          echo "  Abra o VNC em:     $TS_IP:5901"
+          echo "  Abra o VNC em:     $IP:5901"
           echo "  Código de acesso:  $W11VM_VNC_PASSWORD"
           echo "  Conta do Windows:  $USUARIO"
           echo "  Senha do Windows:  $SENHA"
@@ -395,3 +428,4 @@ jobs:
             sleep 10
           done
           python3 w11vm.py kill win11 || true
+          
