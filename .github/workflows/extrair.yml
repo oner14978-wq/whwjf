@@ -313,11 +313,175 @@ jobs:
           rm -rf $I
           ls -lh /mnt/w11/win11.iso
 
-      - name: Criar o w11vm.py
+      - name: Criar o w11vm.py (texto normal, sem base64)
         run: |
-          base64 -d <<'B64' | gunzip > w11vm.py
-          COLE_AQUI_O_BASE64_ORIGINAL_DO_W11VM_PY_(as linhas que começam com H4sIAAAA... do seu arquivo atual)
-          B64
+          cat > w11vm.py <<'PYEOF'
+          #!/usr/bin/env python3
+          """Gerenciador simples de VM Windows 11 com QEMU (KVM + UEFI + TPM + VNC + RDP)."""
+          import argparse, glob, json, os, shutil, signal, subprocess, sys, time
+
+          HOME = os.environ.get("W11VM_HOME", "/mnt/w11")
+
+
+          def vm_dir(nome):
+              return os.path.join(HOME, "vms", nome)
+
+
+          def achar(padroes):
+              for p in padroes:
+                  achados = sorted(glob.glob(p))
+                  if achados:
+                      return achados[0]
+              return None
+
+
+          def pid_vivo(arquivo):
+              try:
+                  pid = int(open(arquivo).read().strip())
+                  os.kill(pid, 0)
+                  return pid
+              except Exception:
+                  return None
+
+
+          def cmd_create(a):
+              d = vm_dir(a.nome)
+              os.makedirs(d, exist_ok=True)
+              disco = os.path.join(d, "disco." + a.disk_format)
+              if not os.path.exists(disco):
+                  subprocess.check_call(["qemu-img", "create", "-f", a.disk_format, disco, "%dG" % a.disk_gb])
+              code = achar(["/usr/share/OVMF/OVMF_CODE_4M.fd", "/usr/share/OVMF/OVMF_CODE.fd",
+                            "/usr/share/edk2/ovmf/OVMF_CODE.fd", "/usr/share/qemu/OVMF_CODE.fd"])
+              vars_modelo = achar(["/usr/share/OVMF/OVMF_VARS_4M.fd", "/usr/share/OVMF/OVMF_VARS.fd",
+                                   "/usr/share/edk2/ovmf/OVMF_VARS.fd", "/usr/share/qemu/OVMF_VARS.fd"])
+              if not code or not vars_modelo:
+                  sys.exit("ERRO: firmware UEFI (OVMF) não encontrado")
+              vars_vm = os.path.join(d, "OVMF_VARS.fd")
+              if not os.path.exists(vars_vm):
+                  shutil.copy(vars_modelo, vars_vm)
+              cfg = {
+                  "nome": a.nome, "ram_gb": a.ram_gb, "cpu_performance": a.cpu_performance,
+                  "disco": disco, "disk_format": a.disk_format, "iso": a.iso,
+                  "display": a.display, "ovmf_code": code, "ovmf_vars": vars_vm,
+              }
+              json.dump(cfg, open(os.path.join(d, "config.json"), "w"), indent=2)
+              print("VM '%s' criada: %s GB RAM, disco %s GB (%s)" % (a.nome, a.ram_gb, a.disk_gb, a.disk_format))
+
+
+          def cmd_start(a):
+              d = vm_dir(a.nome)
+              cfg = json.load(open(os.path.join(d, "config.json")))
+              if pid_vivo(os.path.join(d, "qemu.pid")):
+                  print("A VM já está ligada")
+                  return
+
+              # TPM 2.0 virtual
+              sock = os.path.join(d, "swtpm.sock")
+              tpmdir = os.path.join(d, "tpm")
+              os.makedirs(tpmdir, exist_ok=True)
+              if os.path.exists(sock):
+                  os.remove(sock)
+              subprocess.check_call([
+                  "swtpm", "socket", "--tpm2", "--tpmstate", "dir=" + tpmdir,
+                  "--ctrl", "type=unixio,path=" + sock,
+                  "--pid", "file=" + os.path.join(d, "swtpm.pid"),
+                  "--daemon"])
+              for _ in range(50):
+                  if os.path.exists(sock):
+                      break
+                  time.sleep(0.1)
+
+              cpus = os.cpu_count() or 2
+              kvm = os.path.exists("/dev/kvm") and os.access("/dev/kvm", os.R_OK | os.W_OK)
+              if not kvm:
+                  print("AVISO: /dev/kvm indisponível, a VM vai rodar sem aceleração (muito lenta)")
+              senha_vnc = os.environ.get("W11VM_VNC_PASSWORD", "")[:8]
+
+              q = ["qemu-system-x86_64",
+                   "-name", cfg["nome"],
+                   "-machine", "q35,accel=kvm" if kvm else "q35",
+                   "-cpu", "host" if kvm else "max",
+                   "-smp", "%d,sockets=1,cores=%d,threads=1" % (cpus, cpus),
+                   "-m", "%dG" % int(cfg["ram_gb"]),
+                   "-rtc", "base=localtime",
+                   "-drive", "if=pflash,format=raw,unit=0,readonly=on,file=" + cfg["ovmf_code"],
+                   "-drive", "if=pflash,format=raw,unit=1,file=" + cfg["ovmf_vars"],
+                   "-chardev", "socket,id=chrtpm,path=" + sock,
+                   "-tpmdev", "emulator,id=tpm0,chardev=chrtpm",
+                   "-device", "tpm-tis,tpmdev=tpm0",
+                   # disco NVMe (o instalador do Windows já traz o driver); bootindex=1 para
+                   # que, depois de instalado, ele boote antes da ISO
+                   "-drive", "file=%s,if=none,id=disco0,format=%s,cache=unsafe,discard=unmap" % (cfg["disco"], cfg["disk_format"]),
+                   "-device", "nvme,drive=disco0,serial=w11disk,bootindex=1",
+                   "-device", "ich9-ahci,id=ahci",
+                   "-drive", "file=%s,if=none,id=cd0,media=cdrom,readonly=on" % cfg["iso"],
+                   "-device", "ide-cd,drive=cd0,bus=ahci.0,bootindex=2",
+                   # rede (placa Intel, já suportada pelo Windows) com RDP encaminhado
+                   "-netdev", "user,id=net0,hostfwd=tcp::3389-:3389",
+                   "-device", "e1000e,netdev=net0",
+                   "-device", "VGA",
+                   "-device", "qemu-xhci",
+                   "-device", "usb-tablet",
+                   "-device", "usb-kbd",
+                   "-pidfile", os.path.join(d, "qemu.pid"),
+                   "-daemonize"]
+              if senha_vnc:
+                  q += ["-object", "secret,id=vncsec,data=" + senha_vnc,
+                        "-vnc", "0.0.0.0:1,password-secret=vncsec"]
+              else:
+                  q += ["-vnc", "0.0.0.0:1"]
+              log = open(os.path.join(d, "qemu.log"), "w")
+              r = subprocess.run(q, stdout=log, stderr=subprocess.STDOUT)
+              if r.returncode != 0:
+                  print(open(os.path.join(d, "qemu.log")).read())
+                  sys.exit("ERRO: o QEMU não iniciou")
+              time.sleep(2)
+              if not pid_vivo(os.path.join(d, "qemu.pid")):
+                  print(open(os.path.join(d, "qemu.log")).read())
+                  sys.exit("ERRO: o QEMU parou logo depois de iniciar")
+              print("VM ligada (VNC na porta 5901, RDP na porta 3389)")
+
+
+          def cmd_status(a):
+              d = vm_dir(a.nome)
+              print("running" if pid_vivo(os.path.join(d, "qemu.pid")) else "stopped")
+
+
+          def cmd_stop(a):
+              d = vm_dir(a.nome)
+              for arq in ("qemu.pid", "swtpm.pid"):
+                  pid = pid_vivo(os.path.join(d, arq))
+                  if pid:
+                      os.kill(pid, signal.SIGTERM)
+              print("VM desligada")
+
+
+          def main():
+              p = argparse.ArgumentParser(prog="w11vm.py")
+              sub = p.add_subparsers(dest="cmd", required=True)
+
+              c = sub.add_parser("create")
+              c.add_argument("nome")
+              c.add_argument("--ram-gb", type=int, default=12)
+              c.add_argument("--cpu-performance", type=int, default=100)
+              c.add_argument("--disk-format", default="qcow2", choices=["qcow2", "raw"])
+              c.add_argument("--disk-gb", type=int, default=64)
+              c.add_argument("--iso", required=True)
+              c.add_argument("--display", default="vnc")
+              c.set_defaults(f=cmd_create)
+
+              for nome, f in (("start", cmd_start), ("status", cmd_status), ("stop", cmd_stop)):
+                  s = sub.add_parser(nome)
+                  s.add_argument("nome")
+                  s.set_defaults(f=f)
+
+              a = p.parse_args()
+              a.f(a)
+
+
+          if __name__ == "__main__":
+              main()
+          PYEOF
           python3 -m py_compile w11vm.py && echo "w11vm.py OK"
 
       - name: Criar e iniciar a VM
@@ -436,4 +600,3 @@ jobs:
             sleep 10
           done
           echo "Tempo esgotado ou VM parada: encerrando."
-          
