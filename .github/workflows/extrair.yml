@@ -75,6 +75,7 @@ jobs:
             || sudo apt-get install -y --no-install-recommends $P 7zip
           command -v 7z || sudo ln -sf "$(command -v 7zz)" /usr/local/bin/7z
           command -v genisoimage
+          sudo apt-get install -y --no-install-recommends novnc websockify || echo "AVISO: noVNC indisponível"
           A=/etc/apparmor.d/usr.bin.swtpm
           if [ -f $A ]; then
             sudo ln -sf $A /etc/apparmor.d/disable/ || true
@@ -121,7 +122,7 @@ jobs:
             echo "- Conta do Windows: **$USUARIO**"
             echo "- Senha do Windows: **$SENHA**"
             echo ""
-            echo "> O RDP só responde depois que o Windows terminar de instalar (20 a 40 min). Espere aparecer **RDP PRONTO** no log."
+            echo "> Durante a instalação (20 a 40 min) o RDP não responde: acompanhe pelo navegador em **http://$IP:6080/vnc.html** (senha: **$VNC_SENHA**). O RDP funciona quando aparecer **RDP PRONTO** no log."
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Baixar a ISO
@@ -306,6 +307,13 @@ jobs:
           tailscale status || { echo "Tailscale não está conectado: confira o segredo TAILSCALE_AUTH_KEY"; exit 1; }
           echo "IP do Tailscale: $(tailscale ip -4)"
 
+      - name: Abrir o acesso pelo navegador
+        run: |
+          command -v websockify >/dev/null || { echo "AVISO: sem noVNC; use o VNC em $TS_IP:5901"; exit 0; }
+          setsid nohup websockify --web=/usr/share/novnc 6080 127.0.0.1:5901 >/tmp/novnc.log 2>&1 &
+          sleep 2
+          echo "Navegador: http://$TS_IP:6080/vnc.html (senha $W11VM_VNC_PASSWORD)"
+
       - name: Mostrar IP e código de acesso (VM ligada)
         run: |
           IP="$(tailscale ip -4)"
@@ -316,6 +324,7 @@ jobs:
           echo "  Windows App (RDP): $IP:3389"
           echo "  Conta do Windows:  $USUARIO"
           echo "  Senha do Windows:  $SENHA"
+          echo "  Navegador:         http://$IP:6080/vnc.html (funciona durante a instalação)"
           echo "  Aguarde a linha 'RDP PRONTO' nos logs abaixo"
           echo "=========================================="
 
@@ -333,6 +342,9 @@ jobs:
               echo "  Senha: $SENHA"
               echo "=========================================="
               echo "## RDP PRONTO: **$TS_IP:3389** (usuário **$USUARIO**)" >> "$GITHUB_STEP_SUMMARY"
+            fi
+            if [ $PRONTO -eq 0 ] && [ $(( i % 6 )) -eq 1 ]; then
+              echo "[instalando] $(( i / 6 )) min | Navegador: http://$TS_IP:6080/vnc.html (senha $W11VM_VNC_PASSWORD) | RDP ainda não responde"
             fi
             if [ $(( i % 60 )) -eq 1 ]; then
               echo "[lembrete] VNC: $TS_IP:5901 | RDP: $TS_IP:3389 | Código: $W11VM_VNC_PASSWORD | Windows: $USUARIO / $SENHA"
