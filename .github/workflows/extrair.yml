@@ -328,6 +328,73 @@ jobs:
           echo "  Aguarde a linha 'RDP PRONTO' nos logs abaixo"
           echo "=========================================="
 
+      - name: Verificar conexão RDP (Windows App)
+        timeout-minutes: 65
+        run: |
+          # Testa o handshake RDP (X.224) e imprime o erro exato se falhar
+          probe() {
+            python3 - "$1" <<'PY'
+          import socket, sys
+          host = sys.argv[1]
+          try:
+              s = socket.create_connection((host, 3389), 5)
+              s.settimeout(5)
+              s.sendall(b'\x03\x00\x00\x13\x0e\xe0\x00\x00\x00\x00\x00\x01\x00\x08\x00\x03\x00\x00\x00')
+              r = s.recv(2)
+              s.close()
+              if r != b'\x03\x00':
+                  print("resposta inválida do RDP: %r" % r)
+                  sys.exit(1)
+          except Exception as e:
+              print("%s: %s" % (type(e).__name__, e))
+              sys.exit(1)
+          PY
+          }
+
+          LIMITE=360   # 360 x 10s = 60 min de espera
+          ERRO=""
+          OK=0
+          for i in $(seq 1 $LIMITE); do
+            if python3 w11vm.py status win11 | grep -qx stopped; then
+              ERRO="A VM parou antes de o RDP responder."
+              break
+            fi
+            E1="$(probe 127.0.0.1)" && E2="$(probe "$TS_IP")" && { OK=1; break; }
+            ERRO="${E1:-}${E1:+ (local 127.0.0.1:3389)}"
+            [ -n "${E2:-}" ] && ERRO="$ERRO | ${E2} (Tailscale $TS_IP:3389)"
+            if [ $(( i % 6 )) -eq 1 ]; then
+              echo "[verificando RDP] $(( i / 6 )) min | último erro: $ERRO"
+            fi
+            sleep 10
+          done
+
+          if [ $OK -eq 1 ]; then
+            echo "RDP respondeu em 127.0.0.1:3389 e em $TS_IP:3389. Windows App pode conectar."
+            echo "## Teste de conexão RDP: OK (**$TS_IP:3389**)" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          echo "=========================================="
+          echo "  ERRO: o Windows App NÃO consegue conectar no RDP"
+          echo "  Endereço testado: $TS_IP:3389"
+          echo "  Erro: $ERRO"
+          echo "------------------------------------------"
+          echo "  Status da VM:"
+          python3 w11vm.py status win11 || true
+          echo "  Tailscale:"
+          tailscale status || true
+          echo "  Portas abertas (3389/5901):"
+          ss -ltn | grep -E ':3389|:5901' || echo "  nenhuma porta 3389/5901 escutando"
+          echo "=========================================="
+          {
+            echo "## ERRO: RDP não respondeu"
+            echo "- Endereço testado: **$TS_IP:3389**"
+            echo "- Erro: \`$ERRO\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::error title=RDP indisponível::Windows App não conecta em $TS_IP:3389. Erro: $ERRO"
+          python3 w11vm.py kill win11 || true
+          exit 1
+
       - name: Manter a VM ligada
         run: |
           PRONTO=0
@@ -337,8 +404,7 @@ jobs:
               PRONTO=1
               echo "=========================================="
               echo "  RDP PRONTO! Abra o Windows App agora:"
-              echo "  PC: $TS_IP:3389"
-              echo "  Usuário: $USUARIO"
+             echo "  Usuário: $USUARIO"
               echo "  Senha: $SENHA"
               echo "=========================================="
               echo "## RDP PRONTO: **$TS_IP:3389** (usuário **$USUARIO**)" >> "$GITHUB_STEP_SUMMARY"
