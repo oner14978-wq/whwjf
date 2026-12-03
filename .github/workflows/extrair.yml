@@ -30,10 +30,10 @@ jobs:
             $r = "https://raw.githubusercontent.com/pbatard/Fido/master/Fido.ps1"
             Invoke-WebRequest $r -OutFile Fido.ps1
             $url = $null
-            foreach ($rel in @("26H2", "Latest")) {
+            foreach ($rel in @("22H2")) {
               foreach ($lang in @("Brazilian Portuguese", "Portuguese (Brazil)")) {
                 try {
-                  $url = (& ./Fido.ps1 -Win 11 -Rel $rel -Ed Pro -Lang $lang -Arch x64 -GetUrl | Select-Object -Last 1)
+                  $url = (& ./Fido.ps1 -Win 10 -Rel $rel -Ed Pro -Lang $lang -Arch x64 -GetUrl | Select-Object -Last 1)
                 } catch { $url = $null }
                 if ($url -like "http*") { Write-Host "Versão usada: $rel"; break }
               }
@@ -222,6 +222,7 @@ jobs:
           mkdir -p "$SC"
           sed 's/$/\r/' cmds.txt > "$SC/SetupComplete.cmd"
 
+
           echo "--- Baixando o Mesa (OpenGL por software, para o Blender) ---"
           (
             set -e
@@ -404,7 +405,7 @@ jobs:
               PRONTO=1
               echo "=========================================="
               echo "  RDP PRONTO! Abra o Windows App agora:"
-           echo "  Usuário: $USUARIO"
+              echo "echo "  Usuário: $USUARIO"
               echo "  Senha: $SENHA"
               echo "=========================================="
               echo "## RDP PRONTO: **$TS_IP:3389** (usuário **$USUARIO**)" >> "$GITHUB_STEP_SUMMARY"
