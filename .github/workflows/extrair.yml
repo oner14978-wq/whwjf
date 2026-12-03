@@ -393,8 +393,8 @@ jobs:
             echo "- Erro: \`$ERRO\`"
           } >> "$GITHUB_STEP_SUMMARY"
           echo "::error title=RDP indisponível::Windows App não conecta em $TS_IP:3389. Erro: $ERRO"
-          python3 w11vm.py kill win11 || true
-          exit 1
+          echo "A VM continua ligada: se o Windows ainda está instalando (20 a 40 min), isso é normal. Aguarde 'RDP PRONTO' no passo seguinte."
+          exit 0
 
       - name: Manter a VM ligada
         run: |
@@ -405,7 +405,8 @@ jobs:
               PRONTO=1
               echo "=========================================="
               echo "  RDP PRONTO! Abra o Windows App agora:"
-              echo "echo "  Usuário: $USUARIO"
+              echo "  PC: $TS_IP:3389"
+              echo "  Usuário: $USUARIO"
               echo "  Senha: $SENHA"
               echo "=========================================="
               echo "## RDP PRONTO: **$TS_IP:3389** (usuário **$USUARIO**)" >> "$GITHUB_STEP_SUMMARY"
