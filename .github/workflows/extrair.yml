@@ -329,7 +329,7 @@ jobs:
           echo "=========================================="
 
       - name: Verificar conexão RDP (Windows App)
-        timeout-minutes: 65
+        timeout-minutes: 5
         run: |
           # Testa o handshake RDP (X.224) e imprime o erro exato se falhar
           probe() {
@@ -351,7 +351,7 @@ jobs:
           PY
           }
 
-          LIMITE=360   # 360 x 10s = 60 min de espera
+          LIMITE=12   # 12 x 10s = 2 min de espera
           ERRO=""
           OK=0
           for i in $(seq 1 $LIMITE); do
@@ -362,8 +362,8 @@ jobs:
             E1="$(probe 127.0.0.1)" && E2="$(probe "$TS_IP")" && { OK=1; break; }
             ERRO="${E1:-}${E1:+ (local 127.0.0.1:3389)}"
             [ -n "${E2:-}" ] && ERRO="$ERRO | ${E2} (Tailscale $TS_IP:3389)"
-            if [ $(( i % 6 )) -eq 1 ]; then
-              echo "[verificando RDP] $(( i / 6 )) min | último erro: $ERRO"
+            if [ $(( i % 3 )) -eq 1 ]; then
+              echo "[verificando RDP] $(( i * 10 ))s de 120s | último erro: $ERRO"
             fi
             sleep 10
           done
@@ -404,7 +404,7 @@ jobs:
               PRONTO=1
               echo "=========================================="
               echo "  RDP PRONTO! Abra o Windows App agora:"
-             echo "  Usuário: $USUARIO"
+           echo "  Usuário: $USUARIO"
               echo "  Senha: $SENHA"
               echo "=========================================="
               echo "## RDP PRONTO: **$TS_IP:3389** (usuário **$USUARIO**)" >> "$GITHUB_STEP_SUMMARY"
