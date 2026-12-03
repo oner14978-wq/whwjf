@@ -134,37 +134,47 @@ jobs:
 
       - name: Montar a ISO com instalação automática
         run: |
+          A='wcm:action="add"'
+          C='processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS"'
+          B=""; n=0
+          for k in TPM SecureBoot RAM CPU; do n=$((n+1)); B="$B<RunSynchronousCommand $A><Order>$n</Order><Path>reg add HKLM\\SYSTEM\\Setup\\LabConfig /v Bypass${k}Check /t REG_DWORD /d 1 /f</Path></RunSynchronousCommand>"; done
+          cat > cmds.txt <<'CMDS'
+          reg add "HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server" /v fDenyTSConnections /t REG_DWORD /d 0 /f
+          reg add "HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp" /v UserAuthentication /t REG_DWORD /d 0 /f
+          netsh advfirewall set allprofiles state off
+          netsh advfirewall firewall add rule name="RDP-3389" dir=in action=allow protocol=TCP localport=3389 profile=any
+          powershell -NoProfile -Command "Enable-NetFirewallRule -Group '@FirewallAPI.dll,-28752'"
+          powershell -NoProfile -Command "Get-NetConnectionProfile | Set-NetConnectionProfile -NetworkCategory Private"
+          sc config TermService start= auto
+          net start TermService
+          powercfg /change standby-timeout-ac 0
+          powercfg /change monitor-timeout-ac 0
+          CMDS
+          F=""; n=0
+          while IFS= read -r c; do n=$((n+1)); F="$F<SynchronousCommand $A><Order>$n</Order><CommandLine>$c</CommandLine></SynchronousCommand>"; done < cmds.txt
           cat > autounattend.xml <<EOF
           <?xml version="1.0" encoding="utf-8"?>
           <unattend xmlns="urn:schemas-microsoft-com:unattend" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
           <settings pass="windowsPE">
-          <component name="Microsoft-Windows-International-Core-WinPE" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+          <component name="Microsoft-Windows-International-Core-WinPE" $C>
           <SetupUILanguage><UILanguage>pt-BR</UILanguage></SetupUILanguage>
-          <InputLocale>pt-BR</InputLocale>
-          <SystemLocale>pt-BR</SystemLocale>
-          <UILanguage>pt-BR</UILanguage>
-          <UserLocale>pt-BR</UserLocale>
+          <InputLocale>pt-BR</InputLocale><SystemLocale>pt-BR</SystemLocale><UILanguage>pt-BR</UILanguage><UserLocale>pt-BR</UserLocale>
           </component>
-          <component name="Microsoft-Windows-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
-          <RunSynchronous>
-          <RunSynchronousCommand wcm:action="add"><Order>1</Order><Path>reg add HKLM\SYSTEM\Setup\LabConfig /v BypassTPMCheck /t REG_DWORD /d 1 /f</Path></RunSynchronousCommand>
-          <RunSynchronousCommand wcm:action="add"><Order>2</Order><Path>reg add HKLM\SYSTEM\Setup\LabConfig /v BypassSecureBootCheck /t REG_DWORD /d 1 /f</Path></RunSynchronousCommand>
-          <RunSynchronousCommand wcm:action="add"><Order>3</Order><Path>reg add HKLM\SYSTEM\Setup\LabConfig /v BypassRAMCheck /t REG_DWORD /d 1 /f</Path></RunSynchronousCommand>
-          <RunSynchronousCommand wcm:action="add"><Order>4</Order><Path>reg add HKLM\SYSTEM\Setup\LabConfig /v BypassCPUCheck /t REG_DWORD /d 1 /f</Path></RunSynchronousCommand>
-          </RunSynchronous>
+          <component name="Microsoft-Windows-Setup" $C>
+          <RunSynchronous>$B</RunSynchronous>
           <DiskConfiguration>
-          <Disk wcm:action="add">
+          <Disk $A>
           <DiskID>0</DiskID>
           <WillWipeDisk>true</WillWipeDisk>
           <CreatePartitions>
-          <CreatePartition wcm:action="add"><Order>1</Order><Type>EFI</Type><Size>300</Size></CreatePartition>
-          <CreatePartition wcm:action="add"><Order>2</Order><Type>MSR</Type><Size>16</Size></CreatePartition>
-          <CreatePartition wcm:action="add"><Order>3</Order><Type>Primary</Type><Extend>true</Extend></CreatePartition>
+          <CreatePartition $A><Order>1</Order><Type>EFI</Type><Size>300</Size></CreatePartition>
+          <CreatePartition $A><Order>2</Order><Type>MSR</Type><Size>16</Size></CreatePartition>
+          <CreatePartition $A><Order>3</Order><Type>Primary</Type><Extend>true</Extend></CreatePartition>
           </CreatePartitions>
           <ModifyPartitions>
-          <ModifyPartition wcm:action="add"><Order>1</Order><PartitionID>1</PartitionID><Format>FAT32</Format><Label>EFI</Label></ModifyPartition>
-          <ModifyPartition wcm:action="add"><Order>2</Order><PartitionID>2</PartitionID></ModifyPartition>
-          <ModifyPartition wcm:action="add"><Order>3</Order><PartitionID>3</PartitionID><Format>NTFS</Format><Label>Windows</Label><Letter>C</Letter></ModifyPartition>
+          <ModifyPartition $A><Order>1</Order><PartitionID>1</PartitionID><Format>FAT32</Format><Label>EFI</Label></ModifyPartition>
+          <ModifyPartition $A><Order>2</Order><PartitionID>2</PartitionID></ModifyPartition>
+          <ModifyPartition $A><Order>3</Order><PartitionID>3</PartitionID><Format>NTFS</Format><Label>Windows</Label><Letter>C</Letter></ModifyPartition>
           </ModifyPartitions>
           </Disk>
           </DiskConfiguration>
@@ -173,14 +183,14 @@ jobs:
           </component>
           </settings>
           <settings pass="oobeSystem">
-          <component name="Microsoft-Windows-Shell-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+          <component name="Microsoft-Windows-Shell-Setup" $C>
           <OOBE>
           <HideEULAPage>true</HideEULAPage>
           <HideOnlineAccountScreens>true</HideOnlineAccountScreens>
           <HideWirelessSetupInOOBE>true</HideWirelessSetupInOOBE>
           <ProtectYourPC>3</ProtectYourPC>
           </OOBE>
-          <UserAccounts><LocalAccounts><LocalAccount wcm:action="add">
+          <UserAccounts><LocalAccounts><LocalAccount $A>
           <Name>${USUARIO}</Name>
           <DisplayName>${USUARIO}</DisplayName>
           <Group>Administrators</Group>
@@ -192,18 +202,7 @@ jobs:
           <Password><Value>${SENHA}</Value><PlainText>true</PlainText></Password>
           <LogonCount>3</LogonCount>
           </AutoLogon>
-          <FirstLogonCommands>
-          <SynchronousCommand wcm:action="add"><Order>1</Order><CommandLine>reg add "HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server" /v fDenyTSConnections /t REG_DWORD /d 0 /f</CommandLine></SynchronousCommand>
-          <SynchronousCommand wcm:action="add"><Order>2</Order><CommandLine>reg add "HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp" /v UserAuthentication /t REG_DWORD /d 0 /f</CommandLine></SynchronousCommand>
-          <SynchronousCommand wcm:action="add"><Order>3</Order><CommandLine>netsh advfirewall set allprofiles state off</CommandLine></SynchronousCommand>
-          <SynchronousCommand wcm:action="add"><Order>4</Order><CommandLine>netsh advfirewall firewall add rule name="RDP-3389" dir=in action=allow protocol=TCP localport=3389 profile=any</CommandLine></SynchronousCommand>
-          <SynchronousCommand wcm:action="add"><Order>5</Order><CommandLine>powershell -NoProfile -Command "Enable-NetFirewallRule -Group '@FirewallAPI.dll,-28752'"</CommandLine></SynchronousCommand>
-          <SynchronousCommand wcm:action="add"><Order>6</Order><CommandLine>powershell -NoProfile -Command "Get-NetConnectionProfile | Set-NetConnectionProfile -NetworkCategory Private"</CommandLine></SynchronousCommand>
-          <SynchronousCommand wcm:action="add"><Order>7</Order><CommandLine>sc config TermService start= auto</CommandLine></SynchronousCommand>
-          <SynchronousCommand wcm:action="add"><Order>8</Order><CommandLine>net start TermService</CommandLine></SynchronousCommand>
-          <SynchronousCommand wcm:action="add"><Order>9</Order><CommandLine>powercfg /change standby-timeout-ac 0</CommandLine></SynchronousCommand>
-          <SynchronousCommand wcm:action="add"><Order>10</Order><CommandLine>powercfg /change monitor-timeout-ac 0</CommandLine></SynchronousCommand>
-          </FirstLogonCommands>
+          <FirstLogonCommands>$F</FirstLogonCommands>
           </component>
           </settings>
           </unattend>
@@ -220,18 +219,7 @@ jobs:
           echo "--- Preparando o SetupComplete (liga o RDP mesmo se o logon automático falhar) ---"
           SC=$I/sources/'$OEM$'/'$$'/Setup/Scripts
           mkdir -p "$SC"
-          cat > "$SC/SetupComplete.cmd" <<'SCEOF'
-          @echo off
-          reg add "HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server" /v fDenyTSConnections /t REG_DWORD /d 0 /f
-          reg add "HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp" /v UserAuthentication /t REG_DWORD /d 0 /f
-          netsh advfirewall set allprofiles state off
-          netsh advfirewall firewall add rule name="RDP-3389" dir=in action=allow protocol=TCP localport=3389 profile=any
-          sc config TermService start= auto
-          net start TermService
-          powercfg /change standby-timeout-ac 0
-          powercfg /change monitor-timeout-ac 0
-          SCEOF
-          sed -i 's/$/\r/' "$SC/SetupComplete.cmd"
+          sed 's/$/\r/' cmds.txt > "$SC/SetupComplete.cmd"
 
           echo "--- Baixando o Mesa (OpenGL por software, para o Blender) ---"
           (
@@ -276,116 +264,7 @@ jobs:
           rm -rf $I
           ls -lh /mnt/w11/win11.iso
 
-      - name: Criar o w11vm.py
-        run: |
-          cat > w11vm.py <<'PYEOF'
-          #!/usr/bin/env python3
-          import argparse,json,os,shutil,signal,socket,subprocess,sys,time
-          H=os.environ.get("W11VM_HOME",os.path.expanduser("~/.w11vm"))
-          O="/usr/share/OVMF/"
-          PARES_UEFI=[(O+"OVMF_CODE_4M.fd",O+"OVMF_VARS_4M.fd"),(O+"OVMF_CODE.fd",O+"OVMF_VARS.fd")]
-          J=os.path.join
-          vmdir=lambda n:J(H,"vms",n)
-          tpmdir=lambda n:J("/tmp","w11tpm-"+n)
-          cfgfile=lambda n:J(vmdir(n),"config.json")
-          def pid_de(f):
-            try:
-              p=int(open(f).read().strip());os.kill(p,0);return p
-            except Exception:return None
-          def definir_senha_vnc(sp,senha):
-            for _ in range(100):
-              if os.path.exists(sp):break
-              time.sleep(0.2)
-            s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
-            s.settimeout(5);s.connect(sp)
-            try:s.recv(4096)
-            except Exception:pass
-            s.sendall(f"set_password vnc {senha}\n".encode());time.sleep(1)
-            try:s.recv(4096)
-            except Exception:pass
-            s.close();print("Código de acesso do VNC definido")
-          def criar(a):
-            d=vmdir(a.name);os.makedirs(d,exist_ok=True)
-            disco=J(d,"disk."+a.disk_format)
-            subprocess.check_call(["qemu-img","create","-f",a.disk_format,disco,f"{a.disk_gb}G"])
-            par=next((p for p in PARES_UEFI if os.path.exists(p[0]) and os.path.exists(p[1])),None)
-            if not par:sys.exit("Firmware UEFI (OVMF) não encontrado")
-            shutil.copy(par[1],J(d,"OVMF_VARS.fd"))
-            n=max(2,min(os.cpu_count() or 2,round(a.cpu_performance/100)))
-            cfg=dict(code=par[0],disco=disco,formato=a.disk_format,iso=a.iso,ram=a.ram_gb,nucleos=n)
-            json.dump(cfg,open(cfgfile(a.name),"w"))
-            print(f"VM {a.name} criada ({n} núcleos, {a.ram_gb} GB de RAM)")
-          def iniciar(a):
-            d=vmdir(a.name);c=json.load(open(cfgfile(a.name)))
-            sv=os.environ.get("W11VM_VNC_PASSWORD","")[:8]
-            t=tpmdir(a.name);os.makedirs(t,exist_ok=True)
-            sk=J(t,"swtpm.sock")
-            r=subprocess.run(["swtpm","socket","--tpm2","--tpmstate","dir="+t,"--ctrl",f"type=unixio,path={sk}","--daemon","--pid","file="+J(t,"swtpm.pid")])
-            ok=(r.returncode==0)
-            if not ok:print("AVISO: swtpm falhou; iniciando SEM TPM (o instalador ignora esse requisito)")
-            kvm=os.access("/dev/kvm",os.W_OK)
-            if not kvm:print("AVISO: sem /dev/kvm, a VM vai ficar MUITO lenta")
-            mon=J(d,"monitor.sock")
-            if os.path.exists(mon):os.remove(mon)
-            pf="if=pflash,format=raw"
-            m=["qemu-system-x86_64","-machine","q35,accel="+("kvm" if kvm else "tcg"),
-              "-cpu","host" if kvm else "max","-smp",str(c["nucleos"]),"-m",f"{c['ram']}G",
-              "-drive",f"{pf},readonly=on,file={c['code']}",
-              "-drive",f"{pf},file={J(d,'OVMF_VARS.fd')}"]
-            if ok:m+=["-chardev",f"socket,id=chrtpm,path={sk}","-tpmdev","emulator,id=tpm0,chardev=chrtpm","-device","tpm-tis,tpmdev=tpm0"]
-            m+=["-device","ich9-ahci,id=ahci",
-              "-drive",f"file={c['disco']},if=none,id=hd0,format={c['formato']}",
-              "-device","ide-hd,drive=hd0,bus=ahci.0,bootindex=0",
-              "-drive",f"file={c['iso']},if=none,id=cd0,media=cdrom,readonly=on",
-              "-device","ide-cd,drive=cd0,bus=ahci.1,bootindex=1",
-              "-netdev","user,id=n0,hostfwd=tcp:0.0.0.0:3389-:3389","-device","e1000e,netdev=n0",
-              "-device","qemu-xhci","-device","usb-tablet",
-              "-vga","std","-rtc","base=localtime",
-              "-vnc",":1,password=on" if sv else ":1",
-              "-monitor",f"unix:{mon},server,nowait",
-              "-pidfile",J(d,"qemu.pid"),"-daemonize"]
-            subprocess.check_call(m)
-            if sv:definir_senha_vnc(mon,sv)
-            print("VM iniciada. VNC na porta 5901 | RDP na porta 3389")
-          def status(a):
-            print("running" if pid_de(J(vmdir(a.name),"qemu.pid")) else "stopped")
-          def matar(a):
-            for f in (J(vmdir(a.name),"qemu.pid"),J(tpmdir(a.name),"swtpm.pid")):
-              p=pid_de(f)
-              if p:os.kill(p,signal.SIGKILL)
-            print("VM encerrada")
-          p=argparse.ArgumentParser()
-          s=p.add_subparsers(dest="cmd",required=True)
-          q=s.add_parser("create")
-          q.add_argument("name")
-          q.add_argument("--ram-gb",type=int,default=8)
-          q.add_argument("--cpu-performance",type=int,default=200)
-          q.add_argument("--disk-format",default="qcow2")
-          q.add_argument("--disk-gb",type=int,default=64)
-          q.add_argument("--iso",required=True)
-          q.add_argument("--display",default="vnc")
-          q.set_defaults(f=criar)
-          for nome,fn in (("start",iniciar),("status",status),("kill",matar)):
-            x=s.add_parser(nome);x.add_argument("name");x.set_defaults(f=fn)
-          a=p.parse_args();a.f(a)
-          PYEOF
-          python3 -c "import ast; ast.parse(open('w11vm.py').read())" && echo "w11vm.py OK"
-
-          cat > rdp_check.py <<'CHEOF'
-          import socket,sys
-          try:
-            s=socket.create_connection(("127.0.0.1",3389),timeout=5)
-            s.settimeout(5)
-            s.sendall(b"\x03\x00\x00\x13\x0e\xe0\x00\x00\x00\x00\x00\x01\x00\x08\x00\x03\x00\x00\x00")
-            d=s.recv(32)
-            s.close()
-            sys.exit(0 if d[:2]==b"\x03\x00" else 1)
-          except Exception:
-            sys.exit(1)
-          CHEOF
-          python3 -c "import ast; ast.parse(open('rdp_check.py').read())" && echo "rdp_check.py OK"
-
-      -       - name: Criar e iniciar a VM
+      - name: Criar e iniciar a VM
         run: |
           python3 w11vm.py create win11 --ram-gb "${{ inputs.ram_gb }}" --cpu-performance 280 --disk-format qcow2 --disk-gb 64 --iso /mnt/w11/win11.iso --display vnc
           python3 w11vm.py start win11
@@ -413,7 +292,7 @@ jobs:
           PRONTO=0
           for i in $(seq 1 $(( ${{ inputs.minutos }} * 6 ))); do
             python3 w11vm.py status win11 | grep -qx stopped && break
-            if [ $PRONTO -eq 0 ] && python3 rdp_check.py; then
+            if [ $PRONTO -eq 0 ] && python3 -c "import socket;s=socket.create_connection(('127.0.0.1',3389),5);s.sendall(b'\x03\x00\x00\x13\x0e\xe0\x00\x00\x00\x00\x00\x01\x00\x08\x00\x03\x00\x00\x00');raise SystemExit(s.recv(2)!=b'\x03\x00')" 2>/dev/null; then
               PRONTO=1
               echo "=========================================="
               echo "  RDP PRONTO! Abra o Windows App agora:"
@@ -429,3 +308,4 @@ jobs:
             sleep 10
           done
           python3 w11vm.py kill win11 || true
+          
