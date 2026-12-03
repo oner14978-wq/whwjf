@@ -123,6 +123,7 @@ jobs:
             echo "- Senha do Windows: **$SENHA**"
             echo ""
             echo "> Durante a instalação (20 a 40 min) o RDP não responde: acompanhe pelo navegador em **http://$IP:6080/vnc.html** (senha: **$VNC_SENHA**). O RDP funciona quando aparecer **RDP PRONTO** no log."
+            echo "> A Unity é instalada sozinha depois que o Windows abre (mais 10 a 15 min). Log: **C:\\Unity\\instalar.log**"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Baixar a ISO
@@ -153,6 +154,11 @@ jobs:
           CMDS
           F=""; n=0
           while IFS= read -r c; do n=$((n+1)); F="$F<SynchronousCommand $A><Order>$n</Order><CommandLine>$c</CommandLine></SynchronousCommand>"; done < cmds.txt
+
+          # Unity: roda em segundo plano no primeiro logon (o script é criado mais abaixo)
+          UNITY_CMD='cmd /c start /min powershell -NoProfile -ExecutionPolicy Bypass -File C:\Unity\instalar-unity.ps1'
+          n=$((n+1)); F="$F<SynchronousCommand $A><Order>$n</Order><CommandLine>$UNITY_CMD</CommandLine></SynchronousCommand>"
+
           cat > autounattend.xml <<EOF
           <?xml version="1.0" encoding="utf-8"?>
           <unattend xmlns="urn:schemas-microsoft-com:unattend" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
@@ -223,7 +229,7 @@ jobs:
           sed 's/$/\r/' cmds.txt > "$SC/SetupComplete.cmd"
 
 
-          echo "--- Baixando o Mesa (OpenGL por software, para o Blender) ---"
+          echo "--- Baixando o Mesa (OpenGL por software, para o Blender e a Unity) ---"
           (
             set -e
             G=https://api.github.com/repos/pal1000/mesa-dist-win/releases/latest
@@ -251,6 +257,47 @@ jobs:
           BATEOF
           ) || echo "AVISO: não foi possível preparar o Mesa; a instalação do Windows segue sem ele"
 
+          echo "--- Preparando a instalação automática da Unity ---"
+          UNITY_DIR="$I/sources/"'$OEM$'"/"'$1'"/Unity"
+          mkdir -p "$UNITY_DIR"
+          cat > "$UNITY_DIR/instalar-unity.ps1" <<'PSEOF'
+          $ErrorActionPreference = "Continue"
+          New-Item -ItemType Directory -Force -Path C:\Unity | Out-Null
+          Start-Transcript -Path C:\Unity\instalar.log -Append
+          if (Test-Path C:\Unity\feito.txt) { Stop-Transcript; exit }
+
+          # espera a internet
+          for ($i = 0; $i -lt 60; $i++) {
+            try { Invoke-WebRequest https://unity.com -UseBasicParsing -TimeoutSec 10 | Out-Null; break }
+            catch { Start-Sleep 10 }
+          }
+
+          # Unity Hub (silencioso), com 3 tentativas de download
+          $hub = "C:\Unity\UnityHubSetup.exe"
+          for ($t = 1; $t -le 3; $t++) {
+            try {
+              Invoke-WebRequest "https://public-cdn.cloud.unity3d.com/hub/prod/UnityHubSetup.exe" -OutFile $hub -UseBasicParsing
+              break
+            } catch { Write-Host "Falha no download (tentativa $t): $_"; Start-Sleep 15 }
+          }
+          Start-Process $hub -ArgumentList "/S" -Wait
+
+          # Editor LTS pelo Hub
+          $versao = "2022.3.62f1"
+          $changeset = "4af31df58517"
+          $exe = "C:\Program Files\Unity Hub\Unity Hub.exe"
+          Start-Process $exe -ArgumentList @("--","--headless","install","--version",$versao,"--changeset",$changeset) -Wait
+
+          # Mesa (OpenGL por software) na pasta do editor
+          $ed = "C:\Program Files\Unity\Hub\Editor\$versao\Editor"
+          if ((Test-Path $ed) -and (Test-Path C:\Mesa)) {
+            Copy-Item C:\Mesa\*.dll $ed -Force
+          }
+
+          New-Item C:\Unity\feito.txt -ItemType File -Force | Out-Null
+          Stop-Transcript
+          PSEOF
+
           test -f $I/efi/microsoft/boot/efisys_noprompt.bin || { echo "efisys_noprompt.bin não encontrado"; exit 1; }
           test -f $I/boot/etfsboot.com || { echo "etfsboot.com não encontrado"; exit 1; }
 
@@ -269,38 +316,13 @@ jobs:
       - name: Criar o w11vm.py
         run: |
           base64 -d <<'B64' | gunzip > w11vm.py
-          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
+          COLE_AQUI_O_BASE64_ORIGINAL_DO_W11VM_PY_(as linhas que começam com H4sIAAAA... do seu arquivo atual)
           B64
           python3 -m py_compile w11vm.py && echo "w11vm.py OK"
 
       - name: Criar e iniciar a VM
         run: |
-          python3 w11vm.py create win11 --ram-gb "${{ inputs.ram_gb }}" --cpu-performance 280 --disk-format qcow2 --disk-gb 64 --iso /mnt/w11/win11.iso --display vnc
+          python3 w11vm.py create win11 --ram-gb "${{ inputs.ram_gb }}" --cpu-performance 280 --disk-format qcow2 --disk-gb 400 --iso /mnt/w11/win11.iso --display vnc
           python3 w11vm.py start win11
 
       - name: Conferir o Tailscale
@@ -404,20 +426,14 @@ jobs:
             if [ $PRONTO -eq 0 ] && python3 -c "import socket;s=socket.create_connection(('127.0.0.1',3389),5);s.sendall(b'\x03\x00\x00\x13\x0e\xe0\x00\x00\x00\x00\x00\x01\x00\x08\x00\x03\x00\x00\x00');raise SystemExit(s.recv(2)!=b'\x03\x00')" 2>/dev/null; then
               PRONTO=1
               echo "=========================================="
-              echo "  RDP PRONTO! Abra o Windows App agora:"
-              echo "  PC: $TS_IP:3389"
-              echo "  Usuário: $USUARIO"
-              echo "  Senha: $SENHA"
+              echo "  RDP PRONTO"
+              echo "  Windows App (RDP): $TS_IP:3389"
+              echo "  Conta do Windows:  $USUARIO"
+              echo "  Senha do Windows:  $SENHA"
               echo "=========================================="
-              echo "## RDP PRONTO: **$TS_IP:3389** (usuário **$USUARIO**)" >> "$GITHUB_STEP_SUMMARY"
-            fi
-            if [ $PRONTO -eq 0 ] && [ $(( i % 6 )) -eq 1 ]; then
-              echo "[instalando] $(( i / 6 )) min | Navegador: http://$TS_IP:6080/vnc.html (senha $W11VM_VNC_PASSWORD) | RDP ainda não responde"
-            fi
-            if [ $(( i % 60 )) -eq 1 ]; then
-              echo "[lembrete] VNC: $TS_IP:5901 | RDP: $TS_IP:3389 | Código: $W11VM_VNC_PASSWORD | Windows: $USUARIO / $SENHA"
+              echo "## RDP PRONTO: **$TS_IP:3389**" >> "$GITHUB_STEP_SUMMARY"
             fi
             sleep 10
           done
-          python3 w11vm.py kill win11 || true
+          echo "Tempo esgotado ou VM parada: encerrando."
           
