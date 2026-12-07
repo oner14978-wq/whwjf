@@ -1,4 +1,4 @@
-name: VM Windows 11 (QEMU)
+name: VM Windows 11 26h2 
 on:
   workflow_dispatch:
     inputs:
@@ -18,7 +18,7 @@ jobs:
     outputs:
       url: ${{ steps.fido.outputs.url }}
     steps:
-      - name: Procurar o Windows 11 mais recente
+      - name: Procurar o Windows 11 26h2 
         id: fido
         shell: pwsh
         env:
