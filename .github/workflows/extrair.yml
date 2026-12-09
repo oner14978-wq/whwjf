@@ -14,13 +14,11 @@ on:
         default: "300"
 jobs:
   link:
-    runs-on: windows-11-arm:
-  :
-    
+    runs-on: windows-11-arm
     outputs:
       url: ${{ steps.fido.outputs.url }}
     steps:
-      - name: Procurar o Windows 11 26h2 
+      - name: Obter a ISO do Windows 11
         id: fido
         shell: pwsh
         env:
@@ -29,18 +27,8 @@ jobs:
           if ($env:ISO_URL -like "http*") {
             $url = $env:ISO_URL
           } else {
-            $r = "https://raw.githubusercontent.com/pbatard/Fido/master/Fido.ps1"
-            Invoke-WebRequest $r -OutFile Fido.ps1
-            $url = $null
-            foreach ($rel in @("22H2")) {
-              foreach ($lang in @("Brazilian Portuguese", "Portuguese (Brazil)")) {
-                try {
-                  $url = (& ./Fido.ps1 -Win 10 -Rel $rel -Ed Pro -Lang $lang -Arch x64 -GetUrl | Select-Object -Last 1)
-                } catch { $url = $null }
-                if ($url -like "http*") { Write-Host "Versão usada: $rel"; break }
-              }
-              if ($url -like "http*") { break }
-            }
+            Invoke-WebRequest "https://raw.githubusercontent.com/pbatard/Fido/master/Fido.ps1" -OutFile Fido.ps1
+            $url = (& ./Fido.ps1 -Win 11 -Rel Latest -Ed Pro -Lang "Brazilian Portuguese" -Arch x64 -GetUrl | Select-Object -Last 1)
           }
           if ($url -notlike "http*") { throw "Falha ao obter o link da ISO: $url" }
           "url=$url" >> $env:GITHUB_OUTPUT
@@ -432,21 +420,8 @@ jobs:
                         "-vnc", "0.0.0.0:1,password-secret=vncsec"]
               else:
                   q += ["-vnc", "0.0.0.0:1"]
-              log = open(os.path.join(d, "qemu.log"), "w")
-              r = subprocess.run(q, stdout=log, stderr=subprocess.STDOUT)
-              if r.returncode != 0:
-                  print(open(os.path.join(d, "qemu.log")).read())
-                  sys.exit("ERRO: o QEMU não iniciou")
-              time.sleep(2)
-              if not pid_vivo(os.path.join(d, "qemu.pid")):
-                  print(open(os.path.join(d, "qemu.log")).read())
-                  sys.exit("ERRO: o QEMU parou logo depois de iniciar")
-              print("VM ligada (VNC na porta 5901, RDP na porta 3389)")
-
-
-          def cmd_status(a):
-              d = vm_dir(a.nome)
-              print("running" if pid_vivo(os.path.join(d, "qemu.pid")) else "stopped")
+              subprocess.check_call(q)
+              print("VM '%s' ligada (VNC 5901, RDP 3389)" % cfg["nome"])
 
 
           def cmd_stop(a):
@@ -455,150 +430,85 @@ jobs:
                   pid = pid_vivo(os.path.join(d, arq))
                   if pid:
                       os.kill(pid, signal.SIGTERM)
-              print("VM desligada")
+              print("VM '%s' desligada" % a.nome)
 
 
           def main():
-              p = argparse.ArgumentParser(prog="w11vm.py")
-              sub = p.add_subparsers(dest="cmd", required=True)
-
-              c = sub.add_parser("create")
+              p = argparse.ArgumentParser(description=__doc__)
+              s = p.add_subparsers(dest="cmd", required=True)
+              c = s.add_parser("create")
               c.add_argument("nome")
-              c.add_argument("--ram-gb", type=int, default=12)
-              c.add_argument("--cpu-performance", type=int, default=100)
-              c.add_argument("--disk-format", default="qcow2", choices=["qcow2", "raw"])
-              c.add_argument("--disk-gb", type=int, default=64)
+              c.add_argument("--ram-gb", dest="ram_gb", type=int, default=8)
+              c.add_argument("--disk-gb", dest="disk_gb", type=int, default=60)
+              c.add_argument("--disk-format", dest="disk_format", default="qcow2")
               c.add_argument("--iso", required=True)
               c.add_argument("--display", default="vnc")
-              c.set_defaults(f=cmd_create)
-
-              for nome, f in (("start", cmd_start), ("status", cmd_status), ("stop", cmd_stop)):
-                  s = sub.add_parser(nome)
-                  s.add_argument("nome")
-                  s.set_defaults(f=f)
-
+              c.add_argument("--cpu-performance", dest="cpu_performance", action="store_true")
+              c.set_defaults(func=cmd_create)
+              for nome, f in (("start", cmd_start), ("stop", cmd_stop)):
+                  x = s.add_parser(nome)
+                  x.add_argument("nome")
+                  x.set_defaults(func=f)
               a = p.parse_args()
-              a.f(a)
+              a.func(a)
 
 
           if __name__ == "__main__":
               main()
           PYEOF
-          python3 -m py_compile w11vm.py && echo "w11vm.py OK"
 
-      - name: Criar e iniciar a VM
+      - name: Criar e ligar a VM
+        env:
+          RAM_GB: ${{ inputs.ram_gb }}
         run: |
-          python3 w11vm.py create win11 --ram-gb "${{ inputs.ram_gb }}" --cpu-performance 280 --disk-format qcow2 --disk-gb 400 --iso /mnt/w11/win11.iso --display vnc
+          python3 w11vm.py create win11 --ram-gb "$RAM_GB" --disk-gb 60 --iso /mnt/w11/win11.iso
           python3 w11vm.py start win11
 
-      - name: Conferir o Tailscale
+      - name: Abrir o noVNC (acesso pelo navegador)
         run: |
-          tailscale status || { echo "Tailscale não está conectado: confira o segredo TAILSCALE_AUTH_KEY"; exit 1; }
-          echo "IP do Tailscale: $(tailscale ip -4)"
-
-      - name: Abrir o acesso pelo navegador
-        run: |
-          command -v websockify >/dev/null || { echo "AVISO: sem noVNC; use o VNC em $TS_IP:5901"; exit 0; }
-          setsid nohup websockify --web=/usr/share/novnc 6080 127.0.0.1:5901 >/tmp/novnc.log 2>&1 &
-          sleep 2
-          echo "Navegador: http://$TS_IP:6080/vnc.html (senha $W11VM_VNC_PASSWORD)"
-
-      - name: Mostrar IP e código de acesso (VM ligada)
-        run: |
-          IP="$(tailscale ip -4)"
-          echo "=========================================="
-          echo "  A VM ESTÁ LIGADA (o Windows ainda vai instalar)"
-          echo "  Abra o VNC em:     $IP:5901"
-          echo "  Código de acesso:  $W11VM_VNC_PASSWORD"
-          echo "  Windows App (RDP): $IP:3389"
-          echo "  Conta do Windows:  $USUARIO"
-          echo "  Senha do Windows:  $SENHA"
-          echo "  Navegador:         http://$IP:6080/vnc.html (funciona durante a instalação)"
-          echo "  Aguarde a linha 'RDP PRONTO' nos logs abaixo"
-          echo "=========================================="
-
-      - name: Verificar conexão RDP (Windows App)
-        timeout-minutes: 5
-        run: |
-          # Testa o handshake RDP (X.224) e imprime o erro exato se falhar
-          probe() {
-            python3 - "$1" <<'PY'
-          import socket, sys
-          host = sys.argv[1]
-          try:
-              s = socket.create_connection((host, 3389), 5)
-              s.settimeout(5)
-              s.sendall(b'\x03\x00\x00\x13\x0e\xe0\x00\x00\x00\x00\x00\x01\x00\x08\x00\x03\x00\x00\x00')
-              r = s.recv(2)
-              s.close()
-              if r != b'\x03\x00':
-                  print("resposta inválida do RDP: %r" % r)
-                  sys.exit(1)
-          except Exception as e:
-              print("%s: %s" % (type(e).__name__, e))
-              sys.exit(1)
-          PY
-          }
-
-          LIMITE=12   # 12 x 10s = 2 min de espera
-          ERRO=""
-          OK=0
-          for i in $(seq 1 $LIMITE); do
-            if python3 w11vm.py status win11 | grep -qx stopped; then
-              ERRO="A VM parou antes de o RDP responder."
-              break
-            fi
-            E1="$(probe 127.0.0.1)" && E2="$(probe "$TS_IP")" && { OK=1; break; }
-            ERRO="${E1:-}${E1:+ (local 127.0.0.1:3389)}"
-            [ -n "${E2:-}" ] && ERRO="$ERRO | ${E2} (Tailscale $TS_IP:3389)"
-            if [ $(( i % 3 )) -eq 1 ]; then
-              echo "[verificando RDP] $(( i * 10 ))s de 120s | último erro: $ERRO"
-            fi
-            sleep 10
-          done
-
-          if [ $OK -eq 1 ]; then
-            echo "RDP respondeu em 127.0.0.1:3389 e em $TS_IP:3389. Windows App pode conectar."
-            echo "## Teste de conexão RDP: OK (**$TS_IP:3389**)" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
+          if command -v websockify >/dev/null 2>&1 && [ -d /usr/share/novnc ]; then
+            nohup setsid websockify --web /usr/share/novnc 6080 127.0.0.1:5901 > /tmp/novnc.log 2>&1 &
+            sleep 2
+            echo "noVNC: http://$TS_IP:6080/vnc.html"
+          else
+            echo "AVISO: noVNC indisponível, use o endereço VNC direto"
           fi
 
-          echo "=========================================="
-          echo "  ERRO: o Windows App NÃO consegue conectar no RDP"
-          echo "  Endereço testado: $TS_IP:3389"
-          echo "  Erro: $ERRO"
-          echo "------------------------------------------"
-          echo "  Status da VM:"
-          python3 w11vm.py status win11 || true
-          echo "  Tailscale:"
-          tailscale status || true
-          echo "  Portas abertas (3389/5901):"
-          ss -ltn | grep -E ':3389|:5901' || echo "  nenhuma porta 3389/5901 escutando"
-          echo "=========================================="
-          {
-            echo "## ERRO: RDP não respondeu"
-            echo "- Endereço testado: **$TS_IP:3389**"
-            echo "- Erro: \`$ERRO\`"
-          } >> "$GITHUB_STEP_SUMMARY"
-          echo "::error title=RDP indisponível::Windows App não conecta em $TS_IP:3389. Erro: $ERRO"
-          echo "A VM continua ligada: se o Windows ainda está instalando (20 a 40 min), isso é normal. Aguarde 'RDP PRONTO' no passo seguinte."
-          exit 0
+      - name: Esperar o RDP ficar pronto
+        timeout-minutes: 90
+        continue-on-error: true
+        run: |
+          python3 - <<'PY'
+          import socket, time
+          REQ = bytes.fromhex("030000130ee00000000000100080000000000")
+          fim = time.time() + 85 * 60
+          while time.time() < fim:
+              try:
+                  s = socket.create_connection(("127.0.0.1", 3389), timeout=5)
+                  s.sendall(REQ)
+                  s.settimeout(5)
+                  dados = s.recv(64)
+                  s.close()
+                  if dados[:1] == b"\x03":
+                      print("RDP PRONTO")
+                      break
+              except Exception:
+                  pass
+              time.sleep(20)
+          else:
+              print("RDP ainda não respondeu; siga pelo noVNC")
+          PY
 
       - name: Manter a VM ligada
+        env:
+          MINUTOS: ${{ inputs.minutos }}
         run: |
-          PRONTO=0
-          for i in $(seq 1 $(( ${{ inputs.minutos }} * 6 ))); do
-            python3 w11vm.py status win11 | grep -qx stopped && break
-            if [ $PRONTO -eq 0 ] && python3 -c "import socket;s=socket.create_connection(('127.0.0.1',3389),5);s.sendall(b'\x03\x00\x00\x13\x0e\xe0\x00\x00\x00\x00\x00\x01\x00\x08\x00\x03\x00\x00\x00');raise SystemExit(s.recv(2)!=b'\x03\x00')" 2>/dev/null; then
-              PRONTO=1
-              echo "=========================================="
-              echo "  RDP PRONTO"
-              echo "  Windows App (RDP): $TS_IP:3389"
-              echo "  Conta do Windows:  $USUARIO"
-              echo "  Senha do Windows:  $SENHA"
-              echo "=========================================="
-              echo "## RDP PRONTO: **$TS_IP:3389**" >> "$GITHUB_STEP_SUMMARY"
-            fi
-            sleep 10
+          M="$MINUTOS"
+          [ "$M" -gt 340 ] 2>/dev/null && M=340
+          FIM=$(( $(date +%s) + M * 60 ))
+          while [ "$(date +%s)" -lt "$FIM" ]; do
+            P="$(cat /mnt/w11/vms/win11/qemu.pid 2>/dev/null || echo 0)"
+            kill -0 "$P" 2>/dev/null || { echo "A VM foi desligada"; break; }
+            sleep 30
           done
-          echo "Tempo esgotado ou VM parada: encerrando."
+          python3 w11vm.py stop win11 || true
